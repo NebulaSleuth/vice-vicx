@@ -2,6 +2,9 @@
  * vicx.c - VIC-X graphics and memory extension (step 1).
  *
  * Implements, per the VIC-X spec:
+ *   - v2 (spec 0.2 draft): VERSION $02, CAP_FEAT bit 7 and CAP_FEAT2 $D05C,
+ *     port offsets $D05D-$D060 (X7), the maths unit $D061-$D069 (X6) and
+ *     STATUS2 $D06A
  *   - the $D06F unlock ($56 $58 $21 written consecutively, $00 relocks,
  *     every reset locks); while locked $D040-$D06F are stock VIC-II mirrors
  *   - ID, VERSION and capability registers $D040-$D047, CTRL $D048,
@@ -80,6 +83,7 @@
 typedef struct vicx_port_s {
     uint32_t addr;      /* 18-bit address */
     uint8_t step;       /* step code: bits 3-6 index, bit 7 backwards */
+    uint8_t ofs;        /* v2 (X7): offset for Px_ODATA */
 } vicx_port_t;
 
 typedef struct vicx_s {
@@ -91,6 +95,10 @@ typedef struct vicx_s {
     uint8_t frame;
     uint8_t win[6];             /* W0_PAGE lo/hi, W0_SLOT, W1_... */
     vicx_port_t port[2];
+    uint16_t math_a, math_b;    /* v2 (X6): operands */
+    uint32_t math_r;            /* product, or quotient (low) and remainder (high) */
+    uint8_t math_flags;         /* MATH_OP read: bit 0 divide by zero */
+    uint8_t status2;            /* v2: STATUS2 */
     uint8_t regspace[VICX_REGSPACE_SIZE];
     uint8_t vram[VICX_VRAM_SIZE];
 
@@ -769,6 +777,49 @@ static void dma_start(uint8_t cmd)
     }
 }
 
+/* v2 (X6): the maths unit.  Every operation finishes at once here; real
+   hardware may hold MATH_OP bit 7 (busy) for a few cycles during a divide.
+   Divide by zero: quotient $FFFF, remainder A, and MATH_OP bit 0 set.
+   Signed divide truncates toward zero and the remainder takes A's sign;
+   $8000 / $FFFF gives quotient $8000, remainder 0.  Codes 4-255 are
+   reserved and do nothing. */
+static void math_start(uint8_t op)
+{
+    uint16_t a = vicx.math_a, b = vicx.math_b;
+    uint16_t q, r;
+
+    switch (op) {
+        case 0:
+            vicx.math_r = (uint32_t)a * b;
+            vicx.math_flags = 0;
+            return;
+        case 1:
+            vicx.math_r = (uint32_t)((int32_t)(int16_t)a * (int32_t)(int16_t)b);
+            vicx.math_flags = 0;
+            return;
+        case 2:
+        case 3:
+            if (b == 0) {
+                q = 0xffff;
+                r = a;
+                vicx.math_flags = 0x01;
+            } else if (op == 2) {
+                q = (uint16_t)(a / b);
+                r = (uint16_t)(a % b);
+                vicx.math_flags = 0;
+            } else {
+                int32_t sa = (int16_t)a, sb = (int16_t)b;
+                q = (uint16_t)(sa / sb);    /* -32768 / -1 = 32768, wraps to $8000 */
+                r = (uint16_t)(sa % sb);
+                vicx.math_flags = 0;
+            }
+            vicx.math_r = q | ((uint32_t)r << 16);
+            return;
+        default:
+            return;
+    }
+}
+
 static uint8_t reg_read(uint16_t reg, int side_effects)
 {
     uint8_t v;
@@ -781,7 +832,7 @@ static uint8_t reg_read(uint16_t reg, int side_effects)
         case 0x44: return xram_cap();           /* CAP_XRAM, MB */
         case 0x45: return VICX_SPR_COUNT;       /* CAP_SPR */
         case 0x46: return VICX_SPR_PER_LINE;    /* CAP_SPRLINE */
-        case 0x47: return 0x1f;                 /* CAP_FEAT: tiles, bitmaps, sprites, blitter, windows */
+        case 0x47: return VICX_CAP_FEAT;        /* CAP_FEAT; bit 7: CAP_FEAT2 valid */
         case 0x48: return vicx.ctrl;
         case 0x49: return vicx.irq_en;
         case 0x4a: return vicx.irq_stat;
@@ -809,6 +860,26 @@ static uint8_t reg_read(uint16_t reg, int side_effects)
             return vicx.dma_busy ? 0x80 : 0x00; /* DMA_CMD: bit 7 busy */
         case 0x5b:
             return VICX_CAP_BLIT;               /* CAP_BLIT */
+        /* v2 */
+        case 0x5c:
+            return VICX_CAP_FEAT2;
+        case 0x5d:
+            return vicx.port[0].ofs;
+        case 0x5e:
+            return port_mem_read((vicx.port[0].addr + vicx.port[0].ofs) & VICX_PORT_MASK);
+        case 0x5f:
+            return vicx.port[1].ofs;
+        case 0x60:
+            return port_mem_read((vicx.port[1].addr + vicx.port[1].ofs) & VICX_PORT_MASK);
+        case 0x61: return (uint8_t)vicx.math_a;
+        case 0x62: return (uint8_t)(vicx.math_a >> 8);
+        case 0x63: return (uint8_t)vicx.math_b;
+        case 0x64: return (uint8_t)(vicx.math_b >> 8);
+        case 0x65: return vicx.math_flags;      /* bit 7 busy (never here), bit 0 divide by zero */
+        case 0x66: case 0x67: case 0x68: case 0x69:
+            return (uint8_t)(vicx.math_r >> ((reg - 0x66) * 8));
+        case 0x6a:
+            return vicx.status2;
         default:
             return 0xff;                        /* reserved, and $D06F */
     }
@@ -857,6 +928,26 @@ static void reg_write(uint16_t reg, uint8_t value)
             if (!(value & VICX_DMA_CMD_LIST) || (VICX_CAP_BLIT & VICX_CAP_BLIT_LIST)) {
                 dma_start(value);
             }
+            break;
+        /* v2 */
+        case 0x5d:
+            vicx.port[0].ofs = value;
+            break;
+        case 0x5e:
+            port_mem_write((vicx.port[0].addr + vicx.port[0].ofs) & VICX_PORT_MASK, value);
+            break;
+        case 0x5f:
+            vicx.port[1].ofs = value;
+            break;
+        case 0x60:
+            port_mem_write((vicx.port[1].addr + vicx.port[1].ofs) & VICX_PORT_MASK, value);
+            break;
+        case 0x61: vicx.math_a = (uint16_t)((vicx.math_a & 0xff00) | value); break;
+        case 0x62: vicx.math_a = (uint16_t)((vicx.math_a & 0x00ff) | (value << 8)); break;
+        case 0x63: vicx.math_b = (uint16_t)((vicx.math_b & 0xff00) | value); break;
+        case 0x64: vicx.math_b = (uint16_t)((vicx.math_b & 0x00ff) | (value << 8)); break;
+        case 0x65:
+            math_start(value);
             break;
         default:
             break;                              /* read-only and reserved */
@@ -952,9 +1043,11 @@ int vicx_dump(void)
             vicx.unlocked ? "unlocked" : "locked", vicx.seq);
     mon_out("CTRL: $%02X  IRQ_EN: $%02X  IRQ_STAT: $%02X  FRAME: $%02X\n",
             vicx.ctrl, vicx.irq_en, vicx.irq_stat, vicx.frame);
-    mon_out("P0: $%05X step $%02X   P1: $%05X step $%02X\n",
-            (unsigned int)vicx.port[0].addr, vicx.port[0].step,
-            (unsigned int)vicx.port[1].addr, vicx.port[1].step);
+    mon_out("P0: $%05X step $%02X ofs $%02X   P1: $%05X step $%02X ofs $%02X\n",
+            (unsigned int)vicx.port[0].addr, vicx.port[0].step, vicx.port[0].ofs,
+            (unsigned int)vicx.port[1].addr, vicx.port[1].step, vicx.port[1].ofs);
+    mon_out("MATH: A $%04X  B $%04X  R $%08X  flags $%02X\n",
+            vicx.math_a, vicx.math_b, (unsigned int)vicx.math_r, vicx.math_flags);
     return 0;
 }
 
@@ -977,6 +1070,10 @@ void vicx_reset(void)
     vicx.dma_busy = 0;
     vicx.dma_irq_pending = 0;
     memset(vicx.port, 0, sizeof(vicx.port));
+    vicx.math_a = vicx.math_b = 0;
+    vicx.math_r = 0;
+    vicx.math_flags = 0;
+    vicx.status2 = 0;
     /* hide layers and sprites, clear DMA descriptors, reset the palette;
        VRAM keeps its contents across a reset, like C64 RAM */
     memset(vicx.regspace, 0, sizeof(vicx.regspace));
@@ -1567,7 +1664,7 @@ int vicx_cmdline_options_init(void)
 /* snapshot */
 
 #define SNAP_MAJOR 0
-#define SNAP_MINOR 2
+#define SNAP_MINOR 3
 static const char snap_module_name[] = "VICX";
 
 int vicx_snapshot_write_module(snapshot_t *s)
@@ -1610,6 +1707,16 @@ int vicx_snapshot_write_module(snapshot_t *s)
         || SMW_B(m, (uint8_t)vicx.dma_irq_pending) < 0
         || SMW_DW(m, (uint32_t)(vicx.dma_busy && vicx.dma_done_clk > maincpu_clk
                                 ? vicx.dma_done_clk - maincpu_clk : 0)) < 0) {
+        goto fail;
+    }
+    /* 0.3: v2 port offsets, maths unit, STATUS2 */
+    if (SMW_B(m, vicx.port[0].ofs) < 0
+        || SMW_B(m, vicx.port[1].ofs) < 0
+        || SMW_W(m, vicx.math_a) < 0
+        || SMW_W(m, vicx.math_b) < 0
+        || SMW_DW(m, vicx.math_r) < 0
+        || SMW_B(m, vicx.math_flags) < 0
+        || SMW_B(m, vicx.status2) < 0) {
         goto fail;
     }
     return snapshot_module_close(m);
@@ -1686,6 +1793,24 @@ int vicx_snapshot_read_module(snapshot_t *s)
                 alarm_set(dma_alarm, vicx.dma_done_clk);
             }
         }
+    }
+    vicx.port[0].ofs = vicx.port[1].ofs = 0;
+    vicx.math_a = vicx.math_b = 0;
+    vicx.math_r = 0;
+    vicx.math_flags = 0;
+    vicx.status2 = 0;
+    if (!snapshot_version_is_smaller(major, minor, 0, 3)) {
+        if (SMR_B(m, &vicx.port[0].ofs) < 0
+            || SMR_B(m, &vicx.port[1].ofs) < 0
+            || SMR_W(m, &vicx.math_a) < 0
+            || SMR_W(m, &vicx.math_b) < 0
+            || SMR_DW(m, &vicx.math_r) < 0
+            || SMR_B(m, &vicx.math_flags) < 0
+            || SMR_B(m, &vicx.status2) < 0) {
+            goto fail;
+        }
+        vicx.math_flags &= 0x01;
+        vicx.status2 &= 0x01;
     }
     windows_changed();
     vicx.stock_palette_pending = 0;    /* the next line turns the colour path on if CTRL needs it */

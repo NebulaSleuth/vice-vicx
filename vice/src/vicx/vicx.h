@@ -35,7 +35,21 @@ struct snapshot_s;
 #define VICX_FIRST_REG      0x40
 #define VICX_LAST_REG       0x6f
 
-#define VICX_VERSION        0x01    /* spec 0.1 (draft): major in high nibble */
+#define VICX_VERSION        0x02    /* spec 0.2 (v2 draft): major in high nibble */
+
+/* CAP_FEAT ($D047) and CAP_FEAT2 ($D05C, v2) */
+#define VICX_CAP_FEAT_V1    0x1f    /* tiles, bitmaps, sprites, blitter, windows */
+#define VICX_CAP_FEAT_FEAT2 0x80    /* CAP_FEAT2 is valid */
+#define VICX_CAP_FEAT       (VICX_CAP_FEAT_V1 | VICX_CAP_FEAT_FEAT2)
+#define VICX_FEAT2_HIRES    0x01    /* X1 hires layers */
+#define VICX_FEAT2_BITMAP2  0x02    /* X2 2-bit bitmap */
+#define VICX_FEAT2_TEXT     0x04    /* X3 text layer */
+#define VICX_FEAT2_OPAQUE0  0x08    /* X4 opaque colour 0 */
+#define VICX_FEAT2_PIXBLIT  0x10    /* X5 pixel blitter */
+#define VICX_FEAT2_MATH     0x20    /* X6 maths unit */
+#define VICX_FEAT2_PORTOFS  0x40    /* X7 port offsets */
+#define VICX_FEAT2_NOBADL   0x80    /* X8 no-badlines bit */
+#define VICX_CAP_FEAT2      (VICX_FEAT2_MATH | VICX_FEAT2_PORTOFS)
 #define VICX_VRAM_SIZE      0x20000 /* 128 KB */
 #define VICX_REGSPACE_BASE  0x20000
 #define VICX_REGSPACE_SIZE  0x0a00  /* $20000-$209FF */
