@@ -1,10 +1,10 @@
 /*
- * vicx.c - VIC-X graphics and memory extension (v1, and v2 steps 1-3).
+ * vicx.c - VIC-X graphics and memory extension (v1, and v2 steps 1-4).
  *
  * Implements, per the VIC-X spec:
  *   - v2 (spec 0.2 draft): VERSION $02, CAP_FEAT bit 7 and CAP_FEAT2 $D05C,
- *     port offsets $D05D-$D060 (X7), the maths unit $D061-$D069 (X6) and
- *     STATUS2 $D06A
+ *     port offsets $D05D-$D060 (X7), the maths unit $D061-$D069 (X6),
+ *     STATUS2 $D06A, and opaque colour 0 (X4: layer mode bit 4)
  *   - the $D06F unlock ($56 $58 $21 written consecutively, $00 relocks,
  *     every reset locks); while locked $D040-$D06F are stock VIC-II mirrors
  *   - ID, VERSION and capability registers $D040-$D047, CTRL $D048,
@@ -1054,7 +1054,7 @@ int vicx_dump(void)
     mon_out("MATH: A $%04X  B $%04X  R $%08X  flags $%02X\n",
             vicx.math_a, vicx.math_b, (unsigned int)vicx.math_r, vicx.math_flags);
     mon_out("VERSION: $%02X  CAP_FEAT2: $%02X  STATUS2: $%02X\n",
-            VICX_VERSION, VICX_CAP_FEAT2, vicx.status2);
+            (unsigned int)VICX_VERSION, (unsigned int)VICX_CAP_FEAT2, vicx.status2);
     return 0;
 }
 
@@ -1194,18 +1194,27 @@ void vicx_start_of_line(void)
     }
 }
 
+/* v2 (X4): the layer draws colour 0 instead of leaving it transparent */
+static inline int layer_opaque0(const uint8_t *l)
+{
+    return (VICX_CAP_FEAT2 & VICX_FEAT2_OPAQUE0) && (l[0] & VICX_LMODE_OPAQUE0);
+}
+
 static inline uint8_t vram_at(uint32_t addr)
 {
     return vicx.vram[addr & (VICX_VRAM_SIZE - 1)];
 }
 
 /* Draw one line of a layer into out[0..319] as palette indices; 0 means
-   transparent.  `l' is the layer setup latched for this line, `y' the
-   display-window line, `width' the window width (320 unless widened). */
+   transparent, unless the layer has opaque colour 0 (v2, X4: mode bit 4),
+   where every pixel is opaque and a 4-bit colour 0 is its bank's entry 0.
+   `l' is the layer setup latched for this line, `y' the display-window
+   line, `width' the window width (320 unless widened). */
 static void layer_line(const uint8_t *l, unsigned int y, uint8_t *out, unsigned int width)
 {
     unsigned int mode = l[0] & VICX_LMODE_MASK;
     int dw = (l[0] & VICX_LMODE_DOUBLEWIDTH) ? 1 : 0;
+    int opq = layer_opaque0(l);
     uint32_t base = (uint32_t)(l[2] | (l[3] << 8) | (l[4] << 16));
     unsigned int x;
 
@@ -1224,7 +1233,7 @@ static void layer_line(const uint8_t *l, unsigned int y, uint8_t *out, unsigned 
                 unsigned int lx = x >> dw;
                 uint8_t b = vram_at(row + (lx >> 1));
                 uint8_t n = (lx & 1) ? (b & 0x0f) : (b >> 4);   /* high nibble = left pixel */
-                out[x] = n ? (uint8_t)(bank | n) : 0;
+                out[x] = (n || opq) ? (uint8_t)(bank | n) : 0;
             }
         }
     } else {
@@ -1268,7 +1277,7 @@ static void layer_line(const uint8_t *l, unsigned int y, uint8_t *out, unsigned 
             } else {
                 uint8_t b = vram_at(trow + (px >> 1));
                 uint8_t n = (px & 1) ? (b & 0x0f) : (b >> 4);
-                out[x] = n ? (uint8_t)(bank | n) : 0;
+                out[x] = (n || opq) ? (uint8_t)(bank | n) : 0;
             }
         }
     }
@@ -1471,6 +1480,7 @@ static void mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line)
     static uint8_t buf[5][VICX_WINDOW_MAX_WIDTH];   /* indexed by SRC_*; VIC unused */
     uint8_t ctrl = vicx.line_ctrl;
     int on[5];
+    int opq[5] = { 0, 0, 0, 0, 0 };    /* every pixel of the source is opaque */
     int order[4];
     int seq[5];
     int pri[4];
@@ -1528,6 +1538,7 @@ static void mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line)
     for (i = 0; i < 2; i++) {
         if (on[i]) {
             layer_line(vicx.line_layer[i], y, buf[i], width);
+            opq[i] = layer_opaque0(vicx.line_layer[i]);
         }
     }
     if (on[SRC_SPR]) {
@@ -1549,7 +1560,7 @@ static void mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line)
                 if (!(bgtrans && vic_bg)) {
                     break;          /* opaque VIC-II pixel: keep it */
                 }
-            } else if (on[s] && buf[s][x] != 0) {
+            } else if (on[s] && (buf[s][x] != 0 || opq[s])) {
                 lpx[VICX_DBUF_WINDOW_X - left + x] = buf[s][x];
                 break;
             }
