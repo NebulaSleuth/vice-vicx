@@ -170,17 +170,21 @@ static int vicii_get_crt_type(void)
 
 static void vicii_set_geometry(void)
 {
-    unsigned int width, height;
+    unsigned int width, height, xs;
 
-    width = vicii.screen_leftborderwidth + VICII_SCREEN_XPIX + vicii.screen_rightborderwidth;
+    /* VIC-X: while it is enabled the canvas has two pixels per C64 pixel,
+       for hires layers (X1); everything else is drawn doubled */
+    xs = vicii.xscale = vicx_is_enabled() ? 2 : 1;
+    vicii.wbuf_valid = 0;
+    width = (vicii.screen_leftborderwidth + VICII_SCREEN_XPIX + vicii.screen_rightborderwidth) * xs;
     height = vicii.last_displayed_line - vicii.first_displayed_line + 1;
 
     raster_set_geometry(&vicii.raster,
                         width, height, /* canvas dimensions */
                         width, vicii.screen_height, /* screen dimensions */
-                        VICII_SCREEN_XPIX, VICII_SCREEN_YPIX, /* gfx dimensions */
-                        VICII_SCREEN_TEXTCOLS, VICII_SCREEN_TEXTLINES, /* text dimensions */
-                        vicii.screen_leftborderwidth, VICII_NO_BORDER_FIRST_DISPLAYED_LINE, /* gfx position */
+                        VICII_SCREEN_XPIX * xs, VICII_SCREEN_YPIX, /* gfx dimensions */
+                        VICII_SCREEN_TEXTCOLS * xs, VICII_SCREEN_TEXTLINES, /* text dimensions */
+                        vicii.screen_leftborderwidth * xs, VICII_NO_BORDER_FIRST_DISPLAYED_LINE, /* gfx position */
                         0, /* gfx area doesn't move */
                         vicii.first_displayed_line,
                         vicii.last_displayed_line,
@@ -193,7 +197,8 @@ static void vicii_set_geometry(void)
     vicii.raster.display_xstop = width;
     vicii.raster.dont_cache_all = 1;
 
-    vicii.raster.geometry->pixel_aspect_ratio = vicii_get_pixel_aspect();
+    vicii.raster.geometry->pixel_aspect_ratio = vicii_get_pixel_aspect() / (float)xs;
+    vicii_set_double_mode(xs);
     vicii.raster.viewport->crt_type = vicii_get_crt_type();
 }
 
@@ -437,7 +442,9 @@ void vicii_raster_draw_handler(void)
     }
 #endif
     /* VIC-X: mix the layers into the finished line before it is drawn */
-    vicx_mix_line(vicii.dbuf, vicii.xbgbuf, vicii.raster_line);
+    vicx_mix_line(vicii.dbuf, vicii.xbgbuf,
+                  vicii.xscale == 2 ? vicii.wbuf : NULL, &vicii.wbuf_valid,
+                  vicii.raster_line);
 
     /* VIC-X: after the frame's last line is mixed, give the canvas the
        palette of this frame before raster_line_emulate() renders it at

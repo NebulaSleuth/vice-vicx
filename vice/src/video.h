@@ -61,6 +61,10 @@
 #define VIDEO_RENDER_RGBI_2X2         9
 #define VIDEO_RENDER_RGBI_2X4        10 /* needed for y-stretch */
 
+/* PAL or NTSC, lines doubled only: x64sc with VIC-X, whose canvas has two
+   pixels per C64 pixel (hires layers) */
+#define VIDEO_RENDER_PAL_NTSC_1X2    11
+
 /* type of monitor/display that is connected */
 #define VIDEO_CRT_TYPE_NTSC           0
 #define VIDEO_CRT_TYPE_PAL            1

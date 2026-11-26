@@ -56,6 +56,31 @@ static void on_vsync_set_border_mode(void *unused)
     vicii_change_timing(0, vicii_resources.border_mode);
 }
 
+/* VIC-X: enabling or disabling it changes the canvas width */
+void vicii_vicx_resize(void)
+{
+    vsync_on_vsync_do(on_vsync_set_border_mode, NULL);
+}
+
+/* VIC-X: with the canvas at two pixels per C64 pixel (xscale 2), double
+   size doubles the lines only (1x2); otherwise it is the usual 2x2 */
+void vicii_set_double_mode(unsigned int xscale)
+{
+    int ds;
+
+    if (xscale == 2) {
+        video_chip_cap.double_mode.sizex = 1;
+        video_chip_cap.double_mode.rmode = VIDEO_RENDER_PAL_NTSC_1X2;
+    } else {
+        video_chip_cap.double_mode.sizex = 2;
+        video_chip_cap.double_mode.rmode = VIDEO_RENDER_PAL_NTSC_2X2;
+    }
+    /* once the canvas exists, apply it: set the double size again */
+    if (vicii.initialized && resources_get_int("VICIIDoubleSize", &ds) == 0) {
+        resources_set_int("VICIIDoubleSize", ds);
+    }
+}
+
 static int set_border_mode(int val, void *param)
 {
     switch (val) {

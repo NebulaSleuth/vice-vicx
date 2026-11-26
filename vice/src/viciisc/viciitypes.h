@@ -157,6 +157,14 @@ struct vicii_s {
     /* VIC-X: where each dbuf pixel came from (VICX_SRC_*: foreground, $D021, border) */
     uint8_t xbgbuf[VICII_DRAW_BUFFER_SIZE];
 
+    /* VIC-X: 2 while VIC-X is enabled, when the canvas has two pixels
+       per C64 pixel (hires layers, X1); 1 otherwise */
+    unsigned int xscale;
+    /* VIC-X: with xscale 2, a line of two pixels per dbuf pixel that
+       VIC-X drew this line (wbuf_valid), else dbuf is drawn doubled */
+    uint8_t wbuf[2 * VICII_DRAW_BUFFER_SIZE];
+    int wbuf_valid;
+
     /* parsed vicii register fields */
     unsigned int ysmooth;
 

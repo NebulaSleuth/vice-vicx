@@ -1205,11 +1205,29 @@ static inline uint8_t vram_at(uint32_t addr)
     return vicx.vram[addr & (VICX_VRAM_SIZE - 1)];
 }
 
-/* Draw one line of a layer into out[0..319] as palette indices; 0 means
-   transparent, unless the layer has opaque colour 0 (v2, X4: mode bit 4),
-   where every pixel is opaque and a 4-bit colour 0 is its bank's entry 0.
-   `l' is the layer setup latched for this line, `y' the display-window
-   line, `width' the window width (320 unless widened). */
+/* v2 (X1): the layer has two pixels per C64 pixel.  Only 4-bit bitmaps and
+   4-bit 16x16 tiles; hires with an 8-bit mode or 8x8 tiles is reserved and
+   draws nothing (8x8 tiles would need a VRAM block per tile, more than the
+   hardware fetches in time). */
+static inline int layer_hires(const uint8_t *l)
+{
+    return (VICX_CAP_FEAT2 & VICX_FEAT2_HIRES) && (l[0] & VICX_LMODE_HIRES);
+}
+
+static inline int layer_hires_reserved(const uint8_t *l)
+{
+    unsigned int m = l[0] & VICX_LMODE_MASK;
+    return m == VICX_LMODE_BITMAP8 || m == VICX_LMODE_TILE8
+           || (m == VICX_LMODE_TILE4 && !(l[0] & VICX_LMODE_TILE16));
+}
+
+/* Draw one line of a layer into out[0..width-1] as palette indices; 0
+   means transparent, unless the layer has opaque colour 0 (v2, X4: mode
+   bit 4), where every pixel is opaque and a 4-bit colour 0 is its bank's
+   entry 0.  `l' is the layer setup latched for this line, `y' the
+   display-window line, `width' the window width in the layer's pixels:
+   320 unless widened, twice that for a hires layer (v2, X1), where each
+   x is half a C64 pixel. */
 static void layer_line(const uint8_t *l, unsigned int y, uint8_t *out, unsigned int width)
 {
     unsigned int mode = l[0] & VICX_LMODE_MASK;
@@ -1424,24 +1442,32 @@ static void sprite_line(unsigned int y, uint8_t *front, uint8_t *behind, unsigne
    VIC-II's $D021 pixel stays. */
 enum { SRC_L0, SRC_L1, SRC_VIC, SRC_SPR, SRC_SPR_BEHIND };
 
-/* Palette entry for each pixel of the line, or -1 for a VIC-II pixel. */
+/* Palette entry for each pixel of the line, or -1 for a VIC-II pixel;
+   with a hires layer on the line (v2, X1), lpx2 has two per C64 pixel
+   instead and the line goes to the wide buffer. */
 static int16_t lpx[VICII_DRAW_BUFFER_SIZE];
+static int16_t lpx2[2 * VICII_DRAW_BUFFER_SIZE];
+static int line_hires;
 
-/* Turn the finished line into slots of the canvas palette. */
-static void translate_line(uint8_t *dbuf)
+/* Turn the finished line into slots of the canvas palette: lpx into
+   dbuf, or with a hires layer on the line lpx2 into wbuf, two per dbuf
+   pixel (the VIC-II pixel of each pair is dbuf's). */
+static void translate_line(uint8_t *dbuf, uint8_t *wbuf)
 {
     static uint8_t work[256][3];
     static int16_t cache[16 + 256];     /* VIC-II colour 0-15, then palette 0-255 */
     int palmap = (vicx.line_ctrl & VICX_CTRL_PALMAP) != 0;
-    unsigned int li = 0, x, k;
+    unsigned int li = 0, x, k, h, n;
     int overflow_done = 0;
 
     memcpy(work, vicx.line_pal, sizeof(work));
     for (k = 0; k < 16 + 256; k++) {
         cache[k] = -1;
     }
-    for (x = 0; x < VICII_DRAW_BUFFER_SIZE; x++) {
-        int16_t e = lpx[x];
+    n = wbuf ? 2 * VICII_DRAW_BUFFER_SIZE : VICII_DRAW_BUFFER_SIZE;
+    for (h = 0; h < n; h++) {
+        int16_t e = wbuf ? lpx2[h] : lpx[h];
+        x = wbuf ? h >> 1 : h;
         while (li < vicx.log_count && vicx.pal_log[li].x <= x) {
             unsigned int a = vicx.pal_log[li].addr;
             work[a >> 2][a & 3] = vicx.pal_log[li].value;
@@ -1471,16 +1497,22 @@ static void translate_line(uint8_t *dbuf)
             const uint8_t *c = (k < 16) ? stock_colour(k) : work[k - 16];
             cache[k] = slot_for(rgb_key(c));
         }
-        dbuf[x] = (uint8_t)cache[k];
+        if (wbuf) {
+            wbuf[h] = (uint8_t)cache[k];
+        } else {
+            dbuf[x] = (uint8_t)cache[k];
+        }
     }
 }
 
 static void mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line)
 {
-    static uint8_t buf[5][VICX_WINDOW_MAX_WIDTH];   /* indexed by SRC_*; VIC unused */
+    static uint8_t buf[5][2 * VICX_WINDOW_MAX_WIDTH];   /* indexed by SRC_*; VIC unused */
     uint8_t ctrl = vicx.line_ctrl;
     int on[5];
     int opq[5] = { 0, 0, 0, 0, 0 };    /* every pixel of the source is opaque */
+    int hr[5] = { 0, 0, 0, 0, 0 };     /* v2 (X1): a hires layer, two per x */
+    unsigned int hx, nh;
     int order[4];
     int seq[5];
     int pri[4];
@@ -1537,17 +1569,29 @@ static void mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line)
 
     for (i = 0; i < 2; i++) {
         if (on[i]) {
-            layer_line(vicx.line_layer[i], y, buf[i], width);
-            opq[i] = layer_opaque0(vicx.line_layer[i]);
+            const uint8_t *l = vicx.line_layer[i];
+            if (layer_hires(l)) {
+                if (layer_hires_reserved(l)) {
+                    on[i] = 0;          /* reserved: draws nothing */
+                    continue;
+                }
+                hr[i] = 1;
+            }
+            layer_line(l, y, buf[i], width << hr[i]);
+            opq[i] = layer_opaque0(l);
         }
     }
+    line_hires = hr[SRC_L0] || hr[SRC_L1];
     if (on[SRC_SPR]) {
         sprite_line(y, buf[SRC_SPR], buf[SRC_SPR_BEHIND], width);
     }
 
     src += VICX_DBUF_WINDOW_X - left;
-    for (x = 0; x < width; x++) {
-        int vic_bg = (src[x] == VICX_SRC_BG);
+    nh = line_hires ? 2 : 1;
+    for (hx = 0; hx < width * nh; hx++) {
+        int vic_bg;
+        x = hx / nh;
+        vic_bg = (src[x] == VICX_SRC_BG);
         if (src[x] == VICX_SRC_BORDER) {
             if (core_line && x >= left && x < left + VICX_WINDOW_WIDTH) {
                 continue;   /* the border over the 320x200 area stays on top */
@@ -1560,9 +1604,17 @@ static void mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line)
                 if (!(bgtrans && vic_bg)) {
                     break;          /* opaque VIC-II pixel: keep it */
                 }
-            } else if (on[s] && (buf[s][x] != 0 || opq[s])) {
-                lpx[VICX_DBUF_WINDOW_X - left + x] = buf[s][x];
-                break;
+            } else if (on[s]) {
+                /* a hires layer has its own pixel for each half */
+                uint8_t v = hr[s] ? buf[s][hx] : buf[s][x];
+                if (v != 0 || opq[s]) {
+                    if (line_hires) {
+                        lpx2[2 * (VICX_DBUF_WINDOW_X - left) + hx] = v;
+                    } else {
+                        lpx[VICX_DBUF_WINDOW_X - left + x] = v;
+                    }
+                    break;
+                }
             }
         }
     }
@@ -1585,21 +1637,32 @@ static void sprite_frame_done(void)
     memset(vicx.coll_seen, 0, sizeof(vicx.coll_seen));
 }
 
-void vicx_mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line)
+/* `wbuf' is the VIC-II's wide line (two pixels per dbuf pixel), NULL if
+   the canvas has none; *wbuf_valid says whether this line used it. */
+void vicx_mix_line(uint8_t *dbuf, const uint8_t *src, uint8_t *wbuf, int *wbuf_valid,
+                   unsigned int line)
 {
     unsigned int x;
 
+    *wbuf_valid = 0;
     if (!vicx_enabled) {
         return;
     }
+    line_hires = 0;
     if (vicx.colour_active) {
         for (x = 0; x < VICII_DRAW_BUFFER_SIZE; x++) {
             lpx[x] = -1;
+            lpx2[2 * x] = lpx2[2 * x + 1] = -1;
         }
     }
     mix_line(dbuf, src, line);
     if (vicx.colour_active) {
-        translate_line(dbuf);
+        if (line_hires && wbuf) {
+            translate_line(dbuf, wbuf);
+            *wbuf_valid = 1;
+        } else {
+            translate_line(dbuf, NULL);
+        }
     }
     if (line == VICX_WINDOW_FIRST_LINE + VICX_WINDOW_HEIGHT - 1 + vicx.frame_bottom) {
         sprite_frame_done();
@@ -1639,6 +1702,7 @@ static int set_vicx_enabled(int value, void *param)
     }
     vicx_enabled = val;
     vicx_reset();
+    vicii_vicx_resize();    /* two canvas pixels per C64 pixel while on */
     return 0;
 }
 

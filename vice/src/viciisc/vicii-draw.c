@@ -43,7 +43,7 @@
    anyway.  */
 
 #ifndef ALLOW_UNALIGNED_ACCESS
-static uint32_t _aligned_line_buffer[VICII_SCREEN_XPIX / 2 + 1];
+static uint32_t _aligned_line_buffer[VICII_SCREEN_XPIX + 1];   /* VIC-X: up to 2x wide */
 static uint8_t *const aligned_line_buffer = (uint8_t *)_aligned_line_buffer;
 #endif
 
@@ -66,7 +66,7 @@ static uint8_t *const aligned_line_buffer = (uint8_t *)_aligned_line_buffer;
 
 
 /* Dummy mode for using cycle based drawing.  */
-#define FULL_WIDTH_CHARS ((vicii.screen_leftborderwidth / 8) + VICII_SCREEN_TEXTCOLS + (vicii.screen_rightborderwidth / 8))
+#define FULL_WIDTH_CHARS (((vicii.screen_leftborderwidth / 8) + VICII_SCREEN_TEXTCOLS + (vicii.screen_rightborderwidth / 8)) * vicii.xscale)
 
 #define DBUF_OFFSET (17 * 8 - vicii.screen_leftborderwidth)
 
@@ -88,6 +88,21 @@ inline static void _draw_dummy(uint8_t *p, unsigned int xs, unsigned int xe,
     uint8_t *src;
     uint8_t *dest;
 
+    if (vicii.xscale == 2) {
+        /* VIC-X: xs/xe count 8-pixel groups of the 2x canvas */
+        unsigned int i, n = (xe - xs + 1) * 8;
+
+        dest = p + xs * 8;
+        if (vicii.wbuf_valid) {
+            memcpy(dest, &vicii.wbuf[DBUF_OFFSET * 2 + xs * 8], n);
+        } else {
+            src = &(vicii.dbuf[DBUF_OFFSET + xs * 4]);
+            for (i = 0; i < n; i += 2) {
+                dest[i] = dest[i + 1] = src[i / 2];
+            }
+        }
+        return;
+    }
     src = &(vicii.dbuf[DBUF_OFFSET + xs * 8]);
     dest = (p + xs * 8);
 
@@ -114,6 +129,10 @@ static void draw_dummy_foreground(unsigned int start_char,
     uint8_t *src;
     uint8_t *dest;
 
+    if (vicii.xscale == 2) {
+        _draw_dummy(GFX_PTR(), start_char, end_char, NULL);
+        return;
+    }
     src = &(vicii.dbuf[DBUF_OFFSET + start_char * 8]);
     dest = (GFX_PTR() + start_char * 8);
 

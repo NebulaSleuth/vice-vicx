@@ -49,7 +49,7 @@ struct snapshot_s;
 #define VICX_FEAT2_MATH     0x20    /* X6 maths unit */
 #define VICX_FEAT2_PORTOFS  0x40    /* X7 port offsets */
 #define VICX_FEAT2_NOBADL   0x80    /* X8 no-badlines bit */
-#define VICX_CAP_FEAT2      (VICX_FEAT2_OPAQUE0 | VICX_FEAT2_MATH | VICX_FEAT2_PORTOFS)
+#define VICX_CAP_FEAT2      (VICX_FEAT2_HIRES | VICX_FEAT2_OPAQUE0 | VICX_FEAT2_MATH | VICX_FEAT2_PORTOFS)
 #define VICX_VRAM_SIZE      0x20000 /* 128 KB */
 #define VICX_REGSPACE_BASE  0x20000
 #define VICX_REGSPACE_SIZE  0x0a00  /* $20000-$209FF */
@@ -122,6 +122,7 @@ struct snapshot_s;
 #define VICX_LMODE_TILE16       0x04
 #define VICX_LMODE_DOUBLEWIDTH  0x08
 #define VICX_LMODE_OPAQUE0      0x10    /* v2 (X4): colour 0 is opaque */
+#define VICX_LMODE_HIRES        0x80    /* v2 (X1): 640 across; 4-bit bitmaps, 4-bit 16x16 tiles */
 #define VICX_STRIDE_MASK        0x7ff
 #define VICX_SCROLL_MASK        0xfff
 /* tile map entries */
@@ -166,7 +167,8 @@ void vicx_reset(void);
 void vicx_start_of_frame(void);
 void vicx_end_of_frame(void);
 void vicx_start_of_line(void);
-void vicx_mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line);
+void vicx_mix_line(uint8_t *dbuf, const uint8_t *src, uint8_t *wbuf, int *wbuf_valid,
+                   unsigned int line);
 
 /* VIC-II I/O hooks.  `addr' is the offset from $D000 ($00-$FF).  The
    d000 functions replace vicii_store/read/peek for $D000-$D0FF, the
@@ -183,6 +185,11 @@ int vicx_snapshot_read_module(struct snapshot_s *s);
 
 /* Monitor/test helpers */
 int vicx_is_enabled(void);
+
+/* in viciisc: VIC-X was enabled or disabled, so the canvas width changes */
+void vicii_vicx_resize(void);
+/* in viciisc: double size as 1x2 (canvas at 2x) or 2x2 */
+void vicii_set_double_mode(unsigned int xscale);
 int vicx_is_unlocked(void);
 
 #endif

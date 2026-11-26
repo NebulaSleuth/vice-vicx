@@ -96,6 +96,7 @@ void video_render_main(video_render_config_t *config, uint8_t *src, uint8_t *trg
             break;
 
         case VIDEO_RENDER_PAL_NTSC_1X1:
+        case VIDEO_RENDER_PAL_NTSC_1X2:
         case VIDEO_RENDER_PAL_NTSC_2X2:
             render_pal_ntsc_func(config, src, trg, width, height, xs, ys, xt, yt, pitchs, pitcht,
                                  viewport->crt_type, viewport->first_line, viewport->last_line);

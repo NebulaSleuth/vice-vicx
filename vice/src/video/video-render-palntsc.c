@@ -47,6 +47,39 @@
 #include "video.h"
 
 
+#include <string.h>
+
+/* VIC-X: lines doubled only (the canvas is already two pixels per C64
+   pixel).  The CRT filters draw each line once, into the even lines, and
+   the line is copied below it; otherwise the plain 1x2 renderer, with
+   scanlines as configured. */
+static void render_1x2(video_render_config_t *config, int crtemulation, int crt_type,
+                       uint8_t *src, uint8_t *trg, int width, int height,
+                       int xs, int ys, int xt, int yt, int pitchs, int pitcht,
+                       int doublescan)
+{
+    video_render_color_tables_t *colortab = &config->color_tables;
+    int r;
+
+    if (!crtemulation) {
+        render_32_1x2(colortab, src, trg, width, height, xs, ys, xt, yt,
+                      pitchs, pitcht, doublescan, config);
+        return;
+    }
+    if (crt_type == VIDEO_CRT_TYPE_NTSC) {
+        render_32_1x1_ntsc(colortab, src, trg, width, height, xs, ys, xt, yt / 2,
+                           pitchs, pitcht * 2);
+    } else {
+        render_32_1x1_pal(colortab, src, trg, width, height, xs, ys, xt, yt / 2,
+                          pitchs, pitcht * 2, config);
+    }
+    for (r = 0; r < height; r++) {
+        uint8_t *line = trg + (size_t)(yt / 2 * 2 + 2 * r) * pitcht + (size_t)xt * 4;
+        memcpy(line + pitcht, line, (size_t)width * 4);
+    }
+}
+
+
 void video_render_pal_ntsc_main(video_render_config_t *config,
                            uint8_t *src, uint8_t *trg,
                            int width, int height, int xs, int ys, int xt,
@@ -70,6 +103,7 @@ void video_render_pal_ntsc_main(video_render_config_t *config,
     */
 
     if ((rendermode == VIDEO_RENDER_PAL_NTSC_1X1
+         || rendermode == VIDEO_RENDER_PAL_NTSC_1X2
          || rendermode == VIDEO_RENDER_PAL_NTSC_2X2)
         && config->video_resources.pal_scanlineshade <= 0) {
         doublescan = 0;
@@ -78,6 +112,11 @@ void video_render_pal_ntsc_main(video_render_config_t *config,
     switch (rendermode) {
         case VIDEO_RENDER_NULL:
             break;
+
+        case VIDEO_RENDER_PAL_NTSC_1X2:
+            render_1x2(config, crtemulation, crt_type, src, trg, width, height,
+                       xs, ys, xt, yt, pitchs, pitcht, doublescan);
+            return;
 
         case VIDEO_RENDER_PAL_NTSC_1X1:
             if (crtemulation) {
