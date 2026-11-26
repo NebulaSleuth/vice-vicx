@@ -168,6 +168,32 @@ static int vicii_get_crt_type(void)
     }
 }
 
+/* VIC-X: the pixel aspect ratio is for a pixel of the rendered frame.
+   With the canvas at two pixels per C64 pixel it is half the usual one,
+   unless double size doubles the lines (1x2), which brings it back. */
+static void vicii_update_aspect(void)
+{
+    float a = vicii_get_pixel_aspect();
+    int ds = 0;
+
+    if (vicii.xscale == 2) {
+        resources_get_int("VICIIDoubleSize", &ds);
+        if (!ds) {
+            a /= 2.0f;
+        }
+    }
+    vicii.raster.geometry->pixel_aspect_ratio = a;
+}
+
+/* VICIIDoubleSize changed: the aspect ratio follows (VIC-X) */
+static void vicii_double_size_changed(const char *name, void *param)
+{
+    if (vicii.initialized && vicii.xscale == 2) {
+        vicii_update_aspect();
+        video_viewport_resize(vicii.raster.canvas, 1);
+    }
+}
+
 static void vicii_set_geometry(void)
 {
     unsigned int width, height, xs;
@@ -197,8 +223,8 @@ static void vicii_set_geometry(void)
     vicii.raster.display_xstop = width;
     vicii.raster.dont_cache_all = 1;
 
-    vicii.raster.geometry->pixel_aspect_ratio = vicii_get_pixel_aspect() / (float)xs;
     vicii_set_double_mode(xs);
+    vicii_update_aspect();
     vicii.raster.viewport->crt_type = vicii_get_crt_type();
 }
 
@@ -278,6 +304,7 @@ raster_t *vicii_init(unsigned int flag)
 
     vicii.vmli = 0;
 
+    resources_register_callback("VICIIDoubleSize", vicii_double_size_changed, NULL);
     vicii.initialized = 1;
 
     return &vicii.raster;
