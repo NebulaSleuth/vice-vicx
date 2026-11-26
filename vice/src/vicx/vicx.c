@@ -1,5 +1,5 @@
 /*
- * vicx.c - VIC-X graphics and memory extension (step 1).
+ * vicx.c - VIC-X graphics and memory extension (v1, and v2 steps 1-3).
  *
  * Implements, per the VIC-X spec:
  *   - v2 (spec 0.2 draft): VERSION $02, CAP_FEAT bit 7 and CAP_FEAT2 $D05C,
@@ -783,6 +783,11 @@ static void dma_start(uint8_t cmd)
    Signed divide truncates toward zero and the remainder takes A's sign;
    $8000 / $FFFF gives quotient $8000, remainder 0.  Codes 4-255 are
    reserved and do nothing. */
+static int32_t sext16(uint16_t v)
+{
+    return (int32_t)v - ((v & 0x8000) ? 0x10000 : 0);
+}
+
 static void math_start(uint8_t op)
 {
     uint16_t a = vicx.math_a, b = vicx.math_b;
@@ -794,7 +799,7 @@ static void math_start(uint8_t op)
             vicx.math_flags = 0;
             return;
         case 1:
-            vicx.math_r = (uint32_t)((int32_t)(int16_t)a * (int32_t)(int16_t)b);
+            vicx.math_r = (uint32_t)(sext16(a) * sext16(b));
             vicx.math_flags = 0;
             return;
         case 2:
@@ -808,7 +813,7 @@ static void math_start(uint8_t op)
                 r = (uint16_t)(a % b);
                 vicx.math_flags = 0;
             } else {
-                int32_t sa = (int16_t)a, sb = (int16_t)b;
+                int32_t sa = sext16(a), sb = sext16(b);
                 q = (uint16_t)(sa / sb);    /* -32768 / -1 = 32768, wraps to $8000 */
                 r = (uint16_t)(sa % sb);
                 vicx.math_flags = 0;
@@ -1048,6 +1053,8 @@ int vicx_dump(void)
             (unsigned int)vicx.port[1].addr, vicx.port[1].step, vicx.port[1].ofs);
     mon_out("MATH: A $%04X  B $%04X  R $%08X  flags $%02X\n",
             vicx.math_a, vicx.math_b, (unsigned int)vicx.math_r, vicx.math_flags);
+    mon_out("VERSION: $%02X  CAP_FEAT2: $%02X  STATUS2: $%02X\n",
+            VICX_VERSION, VICX_CAP_FEAT2, vicx.status2);
     return 0;
 }
 

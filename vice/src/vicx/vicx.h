@@ -1,7 +1,7 @@
 /*
  * vicx.h - VIC-X graphics and memory extension (unlock, registers, VRAM
  *          ports, palette, VIC-II colour remap, tile and bitmap layers, sprite
- *          engine).
+ *          engine; v2: port offsets and the maths unit).
  *
  * This file is part of VICE, the Versatile Commodore Emulator.
  * See README for copyright notice.
