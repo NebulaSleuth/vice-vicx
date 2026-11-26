@@ -122,6 +122,7 @@ struct snapshot_s;
 #define VICX_LMODE_TILE16       0x04
 #define VICX_LMODE_DOUBLEWIDTH  0x08
 #define VICX_LMODE_OPAQUE0      0x10    /* v2 (X4): colour 0 is opaque */
+#define VICX_LMODE_EXTMASK      0x60    /* v2: extended mode (X2 2-bit, X3 text, 1-bit); none built yet */
 #define VICX_LMODE_HIRES        0x80    /* v2 (X1): 640 across; 4-bit bitmaps, 4-bit 16x16 tiles */
 #define VICX_STRIDE_MASK        0x7ff
 #define VICX_SCROLL_MASK        0xfff

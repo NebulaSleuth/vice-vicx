@@ -1570,6 +1570,10 @@ static void mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line)
     for (i = 0; i < 2; i++) {
         if (on[i]) {
             const uint8_t *l = vicx.line_layer[i];
+            if (l[0] & VICX_LMODE_EXTMASK) {
+                on[i] = 0;              /* v2 extended mode (X2, X3) not built: nothing */
+                continue;
+            }
             if (layer_hires(l)) {
                 if (layer_hires_reserved(l)) {
                     on[i] = 0;          /* reserved: draws nothing */
