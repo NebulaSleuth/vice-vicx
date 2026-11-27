@@ -1205,7 +1205,7 @@ static inline uint8_t vram_at(uint32_t addr)
     return vicx.vram[addr & (VICX_VRAM_SIZE - 1)];
 }
 
-/* v2 (X1): the layer has two pixels per C64 pixel.  Only 4-bit bitmaps and
+/* v2 (X1): the layer has two pixels per C64 pixel.  Only 2- and 4-bit bitmaps and
    4-bit 16x16 tiles; hires with an 8-bit mode or 8x8 tiles is reserved and
    draws nothing (8x8 tiles would need a VRAM block per tile, more than the
    hardware fetches in time). */
@@ -1217,8 +1217,26 @@ static inline int layer_hires(const uint8_t *l)
 static inline int layer_hires_reserved(const uint8_t *l)
 {
     unsigned int m = l[0] & VICX_LMODE_MASK;
+
+    if (l[0] & VICX_LMODE_EXTMASK) {
+        return 0;               /* the extended modes all allow hires */
+    }
     return m == VICX_LMODE_BITMAP8 || m == VICX_LMODE_TILE8
            || (m == VICX_LMODE_TILE4 && !(l[0] & VICX_LMODE_TILE16));
+}
+
+/* v2: the layer's extended mode (bits 5-6) is built; a layer in one that
+   is not draws nothing.  Only X2's 2-bit bitmap so far. */
+static inline int layer_ext_built(const uint8_t *l)
+{
+    switch (l[0] & VICX_LMODE_EXTMASK) {
+        case 0:
+            return 1;
+        case VICX_LMODE_EXT_BITMAP2:
+            return (VICX_CAP_FEAT2 & VICX_FEAT2_BITMAP2) != 0;
+        default:
+            return 0;
+    }
 }
 
 /* Draw one line of a layer into out[0..width-1] as palette indices; 0
@@ -1236,7 +1254,20 @@ static void layer_line(const uint8_t *l, unsigned int y, uint8_t *out, unsigned 
     uint32_t base = (uint32_t)(l[2] | (l[3] << 8) | (l[4] << 16));
     unsigned int x;
 
-    if (mode == VICX_LMODE_BITMAP8 || mode == VICX_LMODE_BITMAP4) {
+    if ((l[0] & VICX_LMODE_EXTMASK) == VICX_LMODE_EXT_BITMAP2) {
+        /* v2 (X2): four pixels a byte, the left one in bits 7-6; pixel p
+           is entry bank * 16 + group * 4 + p.  Like the other bitmaps it
+           ignores scroll X/Y and the mode's bits 0-2. */
+        unsigned int stride = (unsigned int)(l[12] | (l[13] << 8)) & VICX_STRIDE_MASK;
+        uint32_t row = base + y * stride;
+        uint8_t grp = (uint8_t)(((l[14] & 0x0f) << 4) | (((l[14] >> 4) & 3) << 2));
+        for (x = 0; x < width; x++) {
+            unsigned int lx = x >> dw;
+            uint8_t b = vram_at(row + (lx >> 2));
+            uint8_t p = (uint8_t)((b >> (6 - 2 * (lx & 3))) & 3);
+            out[x] = (p || opq) ? (uint8_t)(grp | p) : 0;
+        }
+    } else if (mode == VICX_LMODE_BITMAP8 || mode == VICX_LMODE_BITMAP4) {
         /* bitmaps ignore scroll X/Y; they scroll by moving the base */
         unsigned int stride = (unsigned int)(l[12] | (l[13] << 8)) & VICX_STRIDE_MASK;
         uint32_t row = base + y * stride;
@@ -1570,8 +1601,8 @@ static void mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line)
     for (i = 0; i < 2; i++) {
         if (on[i]) {
             const uint8_t *l = vicx.line_layer[i];
-            if (l[0] & VICX_LMODE_EXTMASK) {
-                on[i] = 0;              /* v2 extended mode (X2, X3) not built: nothing */
+            if (!layer_ext_built(l)) {
+                on[i] = 0;              /* v2 extended mode not built: nothing */
                 continue;
             }
             if (layer_hires(l)) {

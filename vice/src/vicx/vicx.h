@@ -49,7 +49,7 @@ struct snapshot_s;
 #define VICX_FEAT2_MATH     0x20    /* X6 maths unit */
 #define VICX_FEAT2_PORTOFS  0x40    /* X7 port offsets */
 #define VICX_FEAT2_NOBADL   0x80    /* X8 no-badlines bit */
-#define VICX_CAP_FEAT2      (VICX_FEAT2_HIRES | VICX_FEAT2_OPAQUE0 | VICX_FEAT2_MATH | VICX_FEAT2_PORTOFS)
+#define VICX_CAP_FEAT2      (VICX_FEAT2_HIRES | VICX_FEAT2_BITMAP2 | VICX_FEAT2_OPAQUE0 | VICX_FEAT2_MATH | VICX_FEAT2_PORTOFS)
 #define VICX_VRAM_SIZE      0x20000 /* 128 KB */
 #define VICX_REGSPACE_BASE  0x20000
 #define VICX_REGSPACE_SIZE  0x0a00  /* $20000-$209FF */
@@ -122,8 +122,9 @@ struct snapshot_s;
 #define VICX_LMODE_TILE16       0x04
 #define VICX_LMODE_DOUBLEWIDTH  0x08
 #define VICX_LMODE_OPAQUE0      0x10    /* v2 (X4): colour 0 is opaque */
-#define VICX_LMODE_EXTMASK      0x60    /* v2: extended mode (X2 2-bit, X3 text, 1-bit); none built yet */
-#define VICX_LMODE_HIRES        0x80    /* v2 (X1): 640 across; 4-bit bitmaps, 4-bit 16x16 tiles */
+#define VICX_LMODE_EXTMASK      0x60    /* v2: extended mode (X2 2-bit, X3 text, 1-bit) */
+#define VICX_LMODE_EXT_BITMAP2  0x20    /* v2 (X2): 2-bit bitmap, four pixels a byte */
+#define VICX_LMODE_HIRES        0x80    /* v2 (X1): 640 across; 2- and 4-bit bitmaps, 4-bit 16x16 tiles */
 #define VICX_STRIDE_MASK        0x7ff
 #define VICX_SCROLL_MASK        0xfff
 /* tile map entries */
