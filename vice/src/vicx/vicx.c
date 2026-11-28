@@ -114,6 +114,12 @@ typedef struct vicx_s {
     uint8_t spr_table[VICX_SPR_COUNT * VICX_SPR_ENTRY_SIZE];
     uint8_t spr_status;
     unsigned int coll_count;
+
+    /* v2 (X3) text layers: the character sets (4 KB each, read at the
+       start of a frame) and the blink: +22 as last seen, frames counted,
+       phase (1 = shown) */
+    uint8_t font[2][VICX_FONT_SIZE];
+    uint8_t blink_p[2], blink_cnt[2], blink_on[2];
     uint8_t coll_pairs[VICX_SPR_COLL_MAX][2];
     uint8_t coll_seen[VICX_SPR_COUNT * VICX_SPR_COUNT / 8];
 
@@ -1092,6 +1098,10 @@ void vicx_reset(void)
     memset(vicx.spr_table, 0, sizeof(vicx.spr_table));
     vicx.spr_status = 0;
     vicx.coll_count = 0;
+    memset(vicx.font, 0, sizeof(vicx.font));
+    memset(vicx.blink_p, 0, sizeof(vicx.blink_p));
+    memset(vicx.blink_cnt, 0, sizeof(vicx.blink_cnt));
+    vicx.blink_on[0] = vicx.blink_on[1] = 1;
     memset(vicx.coll_seen, 0, sizeof(vicx.coll_seen));
     irq_update();
     windows_changed();
@@ -1111,6 +1121,33 @@ static unsigned int clamp_edge(uint8_t v, int limit)
     return (v > (unsigned int)limit) ? (unsigned int)limit : v;
 }
 
+/* v2 (X3), at the start of a frame: a layer in text mode reads its
+   character sets (4 KB from the tile base, 8-byte aligned), and every
+   layer's blink moves on: when +22 changes to a non-zero P the phase
+   restarts as shown, then it flips every P frames; 0 holds it. */
+static void text_frame(int n, const uint8_t *l)
+{
+    uint8_t p = l[22];
+
+    if ((l[0] & VICX_LMODE_EXTMASK) == VICX_LMODE_EXT_TEXT) {
+        uint32_t tb = (uint32_t)(l[5] | (l[6] << 8) | (l[7] << 16)) & ~7u;
+        unsigned int i;
+        for (i = 0; i < VICX_FONT_SIZE; i++) {
+            vicx.font[n][i] = vicx.vram[(tb + i) & (VICX_VRAM_SIZE - 1)];
+        }
+    }
+    if (p != vicx.blink_p[n] && p != 0) {
+        vicx.blink_cnt[n] = 0;
+        vicx.blink_on[n] = 1;
+    } else if (p != 0) {
+        if (++vicx.blink_cnt[n] >= p) {
+            vicx.blink_cnt[n] = 0;
+            vicx.blink_on[n] ^= 1;
+        }
+    }
+    vicx.blink_p[n] = p;
+}
+
 void vicx_start_of_frame(void)
 {
     if (!vicx_enabled) {
@@ -1119,6 +1156,10 @@ void vicx_start_of_frame(void)
     vicx.frame++;
 
     memcpy(vicx.spr_table, &vicx.regspace[VICX_SPRITES_OFFSET], sizeof(vicx.spr_table));
+    if (VICX_CAP_FEAT2 & VICX_FEAT2_TEXT) {
+        text_frame(0, &vicx.regspace[VICX_LAYER0_OFFSET]);
+        text_frame(1, &vicx.regspace[VICX_LAYER1_OFFSET]);
+    }
     {
         int last = vicii.last_displayed_line;
         if (last > (int)vicii.screen_height - 1) {
@@ -1205,8 +1246,8 @@ static inline uint8_t vram_at(uint32_t addr)
     return vicx.vram[addr & (VICX_VRAM_SIZE - 1)];
 }
 
-/* v2 (X1): the layer has two pixels per C64 pixel.  Only 2- and 4-bit bitmaps and
-   4-bit 16x16 tiles; hires with an 8-bit mode or 8x8 tiles is reserved and
+/* v2 (X1): the layer has two pixels per C64 pixel.  Only 4-bit bitmaps,
+   4-bit 16x16 tiles and the extended modes (2- and 1-bit bitmaps, text); hires with an 8-bit mode or 8x8 tiles is reserved and
    draws nothing (8x8 tiles would need a VRAM block per tile, more than the
    hardware fetches in time). */
 static inline int layer_hires(const uint8_t *l)
@@ -1226,7 +1267,8 @@ static inline int layer_hires_reserved(const uint8_t *l)
 }
 
 /* v2: the layer's extended mode (bits 5-6) is built; a layer in one that
-   is not draws nothing.  Only X2's 2-bit bitmap so far. */
+   is not draws nothing: 01 the 2-bit bitmap (X2), 10 text and 11 the
+   1-bit bitmap (X3). */
 static inline int layer_ext_built(const uint8_t *l)
 {
     switch (l[0] & VICX_LMODE_EXTMASK) {
@@ -1235,7 +1277,7 @@ static inline int layer_ext_built(const uint8_t *l)
         case VICX_LMODE_EXT_BITMAP2:
             return (VICX_CAP_FEAT2 & VICX_FEAT2_BITMAP2) != 0;
         default:
-            return 0;
+            return (VICX_CAP_FEAT2 & VICX_FEAT2_TEXT) != 0;     /* text, 1-bit */
     }
 }
 
@@ -1245,8 +1287,9 @@ static inline int layer_ext_built(const uint8_t *l)
    entry 0.  `l' is the layer setup latched for this line, `y' the
    display-window line, `width' the window width in the layer's pixels:
    320 unless widened, twice that for a hires layer (v2, X1), where each
-   x is half a C64 pixel. */
-static void layer_line(const uint8_t *l, unsigned int y, uint8_t *out, unsigned int width)
+   x is half a C64 pixel.  `li' is the layer (for its character set and
+   blink). */
+static void layer_line(int li, const uint8_t *l, unsigned int y, uint8_t *out, unsigned int width)
 {
     unsigned int mode = l[0] & VICX_LMODE_MASK;
     int dw = (l[0] & VICX_LMODE_DOUBLEWIDTH) ? 1 : 0;
@@ -1254,7 +1297,58 @@ static void layer_line(const uint8_t *l, unsigned int y, uint8_t *out, unsigned 
     uint32_t base = (uint32_t)(l[2] | (l[3] << 8) | (l[4] << 16));
     unsigned int x;
 
-    if ((l[0] & VICX_LMODE_EXTMASK) == VICX_LMODE_EXT_BITMAP2) {
+    if ((l[0] & VICX_LMODE_EXTMASK) == VICX_LMODE_EXT_TEXT) {
+        /* v2 (X3): 8x8 cells from the screen matrix at the base, an
+           attribute byte per cell, the character set read at the start of
+           the frame; scroll in the layer's pixels */
+        unsigned int stride = (unsigned int)(l[12] | (l[13] << 8)) & VICX_STRIDE_MASK;
+        unsigned int sx = (unsigned int)(l[8] | (l[9] << 8)) & VICX_SCROLL_MASK;
+        unsigned int sy = (unsigned int)(l[10] | (l[11] << 8)) & VICX_SCROLL_MASK;
+        uint32_t abase = (uint32_t)(l[16] | (l[17] << 8) | (l[18] << 16));
+        unsigned int ly = y + sy, row = ly >> 3, py = ly & 7;
+        uint8_t bank = (uint8_t)((l[14] & 0x0f) << 4), bg = l[15];
+        int shown = vicx.blink_on[li];
+        int cur = (l[20] != 0xff && l[20] == row && (l[21] & 7) <= py && py <= ((l[21] >> 3) & 7)
+                   && (shown || !(l[21] & 0x40)));
+        unsigned int lastc = 0xffffffffu;
+        uint8_t g = 0, fg = 0;
+
+        for (x = 0; x < width; x++) {
+            unsigned int lx = (x >> dw) + sx, c = lx >> 3;
+            int on;
+            if (c != lastc) {
+                uint32_t o = row * stride + c;
+                uint8_t ch = vram_at(base + o), a = vram_at(abase + o);
+                lastc = c;
+                g = vicx.font[li][((a & 0x80) ? 2048 : 0) + ch * 8 + py];
+                if ((a & 0x20) && py == 7) {
+                    g = 0xff;                           /* underline */
+                }
+                if ((a & 0x10) && !shown) {
+                    g = 0;                              /* blink, hidden */
+                }
+                if (a & 0x40) {
+                    g ^= 0xff;                          /* reverse */
+                }
+                if (cur && c == l[19]) {
+                    g ^= 0xff;                          /* cursor */
+                }
+                fg = (uint8_t)(bank | (a & 0x0f));
+            }
+            on = (g >> (7 - (lx & 7))) & 1;
+            out[x] = on ? ((fg || opq) ? fg : 0) : ((bg || opq) ? bg : 0);
+        }
+    } else if ((l[0] & VICX_LMODE_EXTMASK) == VICX_LMODE_EXT_BITMAP1) {
+        /* v2 (X3): eight pixels a byte, the left one in bit 7; set pixels
+           entry +14, clear ones +15 */
+        unsigned int stride = (unsigned int)(l[12] | (l[13] << 8)) & VICX_STRIDE_MASK;
+        uint32_t row = base + y * stride;
+        uint8_t fg = (l[14] || opq) ? l[14] : 0, bg = (l[15] || opq) ? l[15] : 0;
+        for (x = 0; x < width; x++) {
+            unsigned int lx = x >> dw;
+            out[x] = ((vram_at(row + (lx >> 3)) >> (7 - (lx & 7))) & 1) ? fg : bg;
+        }
+    } else if ((l[0] & VICX_LMODE_EXTMASK) == VICX_LMODE_EXT_BITMAP2) {
         /* v2 (X2): four pixels a byte, the left one in bits 7-6; pixel p
            is entry bank * 16 + group * 4 + p.  Like the other bitmaps it
            ignores scroll X/Y and the mode's bits 0-2. */
@@ -1612,7 +1706,7 @@ static void mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line)
                 }
                 hr[i] = 1;
             }
-            layer_line(l, y, buf[i], width << hr[i]);
+            layer_line(i, l, y, buf[i], width << hr[i]);
             opq[i] = layer_opaque0(l);
         }
     }
@@ -1781,7 +1875,7 @@ int vicx_cmdline_options_init(void)
 /* snapshot */
 
 #define SNAP_MAJOR 0
-#define SNAP_MINOR 3
+#define SNAP_MINOR 4
 static const char snap_module_name[] = "VICX";
 
 int vicx_snapshot_write_module(snapshot_t *s)
@@ -1834,6 +1928,13 @@ int vicx_snapshot_write_module(snapshot_t *s)
         || SMW_DW(m, vicx.math_r) < 0
         || SMW_B(m, vicx.math_flags) < 0
         || SMW_B(m, vicx.status2) < 0) {
+        goto fail;
+    }
+    /* 0.4: v2 text layers: character sets and blink */
+    if (SMW_BA(m, &vicx.font[0][0], sizeof(vicx.font)) < 0
+        || SMW_BA(m, vicx.blink_p, 2) < 0
+        || SMW_BA(m, vicx.blink_cnt, 2) < 0
+        || SMW_BA(m, vicx.blink_on, 2) < 0) {
         goto fail;
     }
     return snapshot_module_close(m);
@@ -1928,6 +2029,20 @@ int vicx_snapshot_read_module(snapshot_t *s)
         }
         vicx.math_flags &= 0x01;
         vicx.status2 &= 0x01;
+    }
+    memset(vicx.font, 0, sizeof(vicx.font));
+    memset(vicx.blink_p, 0, sizeof(vicx.blink_p));
+    memset(vicx.blink_cnt, 0, sizeof(vicx.blink_cnt));
+    vicx.blink_on[0] = vicx.blink_on[1] = 1;
+    if (!snapshot_version_is_smaller(major, minor, 0, 4)) {
+        if (SMR_BA(m, &vicx.font[0][0], sizeof(vicx.font)) < 0
+            || SMR_BA(m, vicx.blink_p, 2) < 0
+            || SMR_BA(m, vicx.blink_cnt, 2) < 0
+            || SMR_BA(m, vicx.blink_on, 2) < 0) {
+            goto fail;
+        }
+        vicx.blink_on[0] &= 1;
+        vicx.blink_on[1] &= 1;
     }
     windows_changed();
     vicx.stock_palette_pending = 0;    /* the next line turns the colour path on if CTRL needs it */
