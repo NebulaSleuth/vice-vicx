@@ -625,6 +625,72 @@ static unsigned int le16(const uint8_t *p)
     return (unsigned int)(p[0] | (p[1] << 8));
 }
 
+/* PIXCOPY and PIXFILL (v2, X5): a pixel at a time, in VRAM only.  Depth
+   +28 bits 0-1 (1, 2, 4, 8 bits a pixel, the leftmost pixel in a byte's
+   most significant bits), raster operation bits 2-3 (copy, OR, AND, XOR),
+   bit 4 PIXCOPY skips source pixels equal to the transparent value; the
+   first pixel inside the first byte at +29 (source) and +30 (destination).
+   Each pixel's source is read just before its write.  Returns the pixels
+   done (busy time: a byte each). */
+static unsigned long dma_pixel(const uint8_t *d)
+{
+    int op = d[0];
+    int sspace = d[1] & 3, dspace = (d[1] >> 2) & 3;
+    int twod = (d[1] & VICX_DMA_2D) != 0;
+    int mirror = (d[1] & VICX_DMA_MIRROR) != 0, backward = (d[1] & VICX_DMA_BACKWARD) != 0;
+    uint32_t src = le32(&d[2]), dst = le32(&d[6]);
+    unsigned int width = le16(&d[10]);
+    unsigned int height = twod ? le16(&d[12]) : 1;
+    int32_t sstride = (int16_t)le16(&d[14]), dstride = (int16_t)le16(&d[16]);
+    int depth = d[28] & 3, rop = (d[28] >> 2) & 3;
+    int skip = (op == VICX_DMA_OP_PIXCOPY) && (d[28] & VICX_DMA_PIX_SKIP);
+    unsigned int bits = 1u << depth;                    /* bits a pixel */
+    unsigned int shift = 3 - depth;                     /* log2 pixels a byte */
+    unsigned int pmask = (1u << shift) - 1;             /* pixel inside a byte */
+    unsigned int vmask = (1u << bits) - 1;              /* a pixel's value */
+    unsigned int sp0 = d[29] & pmask, dp0 = d[30] & pmask;
+    unsigned int fill = d[18] & vmask, trans = d[19] & vmask;
+    unsigned int rr, ii, row, i, sp, dp, pos, v, dv;
+    uint32_t s, t, sa, da;
+    uint8_t b;
+
+    if (dspace != VICX_DMA_SPACE_VRAM || (op == VICX_DMA_OP_PIXCOPY && sspace != VICX_DMA_SPACE_VRAM)) {
+        return 0;
+    }
+    for (rr = 0; rr < height; rr++) {
+        row = backward ? height - 1 - rr : rr;
+        s = src + (uint32_t)((int32_t)row * sstride);
+        t = dst + (uint32_t)((int32_t)row * dstride);
+        for (ii = 0; ii < width; ii++) {
+            i = backward ? width - 1 - ii : ii;
+            if (op == VICX_DMA_OP_PIXCOPY) {
+                sp = sp0 + i;
+                sa = (s + (sp >> shift)) & (VICX_VRAM_SIZE - 1);
+                pos = (pmask - (sp & pmask)) * bits;    /* bit position from the right */
+                v = (vicx.vram[sa] >> pos) & vmask;
+                if (skip && v == trans) {
+                    continue;
+                }
+            } else {
+                v = fill;
+            }
+            dp = dp0 + (mirror ? width - 1 - i : i);
+            da = (t + (dp >> shift)) & (VICX_VRAM_SIZE - 1);
+            pos = (pmask - (dp & pmask)) * bits;
+            b = vicx.vram[da];
+            dv = (b >> pos) & vmask;
+            switch (rop) {
+                case 1:  v |= dv; break;
+                case 2:  v &= dv; break;
+                case 3:  v ^= dv; break;
+                default: break;
+            }
+            vicx.vram[da] = (uint8_t)((b & ~(vmask << pos)) | (v << pos));
+        }
+    }
+    return (unsigned long)width * height;
+}
+
 /* Run one descriptor.  Returns the number of bytes moved in the background
    (no C64 RAM involved); bytes that touch C64 RAM halt the CPU instead. */
 static unsigned long dma_run(const uint8_t *d)
@@ -648,6 +714,12 @@ static unsigned long dma_run(const uint8_t *d)
     uint8_t bits = 0;
     uint8_t table[256];
 
+    if ((op == VICX_DMA_OP_PIXCOPY || op == VICX_DMA_OP_PIXFILL) && (VICX_CAP_BLIT & VICX_CAP_BLIT_PIXEL)) {
+        if ((d[1] & (VICX_DMA_MIRROR | VICX_DMA_BACKWARD)) && !(VICX_CAP_BLIT & VICX_CAP_BLIT_DIRECTION)) {
+            return 0;
+        }
+        return dma_pixel(d);
+    }
     /* reserved, and optional operations this model lacks: do nothing */
     if (op > VICX_DMA_OP_SCALED || dspace == 3 || (op != VICX_DMA_OP_FILL && sspace == 3)
         || (expand && !(VICX_CAP_BLIT & VICX_CAP_BLIT_EXPAND))
