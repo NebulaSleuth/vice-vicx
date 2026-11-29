@@ -1,10 +1,14 @@
 /*
- * vicx.c - VIC-X graphics and memory extension (v1, and v2 steps 1-4).
+ * vicx.c - VIC-X graphics and memory extension (v1, and v2: X1-X8).
  *
  * Implements, per the VIC-X spec:
  *   - v2 (spec 0.2 draft): VERSION $02, CAP_FEAT bit 7 and CAP_FEAT2 $D05C,
  *     port offsets $D05D-$D060 (X7), the maths unit $D061-$D069 (X6),
- *     STATUS2 $D06A, and opaque colour 0 (X4: layer mode bit 4)
+ *     STATUS2 $D06A, and opaque colour 0 (X4: layer mode bit 4); hires
+ *     layers, 2-bit bitmaps and text layers (X1-X3), the pixel blitter
+ *     (X5), and CTRL bit 5, no badlines (X8: vicii-cycle.c skips the
+ *     badline check and vicii-draw-cycle.c draws the graphics as
+ *     background while vicx_nobadlines is set)
  *   - the $D06F unlock ($56 $58 $21 written consecutively, $00 relocks,
  *     every reset locks); while locked $D040-$D06F are stock VIC-II mirrors
  *   - ID, VERSION and capability registers $D040-$D047, CTRL $D048,
@@ -165,6 +169,7 @@ typedef struct vicx_s {
 static vicx_t vicx;
 
 static int vicx_enabled = 0;    /* resource "VICXEnable" */
+int vicx_nobadlines = 0;        /* v2 (X8), latched per line */
 static log_t vicx_log = LOG_DEFAULT;
 
 static const uint8_t unlock_key[3] = { 0x56, 0x58, 0x21 };
@@ -972,7 +977,7 @@ static void reg_write(uint16_t reg, uint8_t value)
 {
     switch (reg) {
         case 0x48:
-            vicx.ctrl = value & 0x1f;
+            vicx.ctrl = value & ((VICX_CAP_FEAT2 & VICX_FEAT2_NOBADL) ? 0x3f : 0x1f);
             break;
         case 0x49:
             vicx.irq_en = value & 0x07;
@@ -1163,6 +1168,7 @@ void vicx_reset(void)
        VRAM keeps its contents across a reset, like C64 RAM */
     memset(vicx.regspace, 0, sizeof(vicx.regspace));
     vicx.line_ctrl = 0;
+    vicx_nobadlines = 0;
     memset(vicx.line_layer, 0, sizeof(vicx.line_layer));
     vicx.line_order = 0;
     vicx.line_left = vicx.line_right = 0;
@@ -1274,9 +1280,11 @@ void vicx_end_of_frame(void)
 void vicx_start_of_line(void)
 {
     if (!vicx_enabled) {
+        vicx_nobadlines = 0;
         return;
     }
     vicx.line_ctrl = vicx.ctrl;
+    vicx_nobadlines = (vicx.line_ctrl & VICX_CTRL_NOBADL) != 0;
     if (!vicx.colour_active
         && (vicx.ctrl & (VICX_CTRL_PALMAP | VICX_CTRL_L0 | VICX_CTRL_L1 | VICX_CTRL_SPR))) {
         colour_on();
@@ -2117,6 +2125,8 @@ int vicx_snapshot_read_module(snapshot_t *s)
         vicx.blink_on[1] &= 1;
     }
     windows_changed();
+    vicx.line_ctrl = vicx.ctrl;         /* the rest of this line as if latched */
+    vicx_nobadlines = vicx_enabled && (vicx.ctrl & VICX_CTRL_NOBADL);
     vicx.stock_palette_pending = 0;    /* the next line turns the colour path on if CTRL needs it */
     memcpy(vicx.spr_table, &vicx.regspace[VICX_SPRITES_OFFSET], sizeof(vicx.spr_table));
     if (vicx.int_valid && (vicx.irq_stat & vicx.irq_en)) {

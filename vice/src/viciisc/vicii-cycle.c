@@ -531,8 +531,9 @@ int vicii_cycle(void)
         vicii.allow_bad_lines = (vicii.regs[0x11] & 0x10) ? 1 : 0;
     }
 
-    /* Check badline condition, trigger fetches */
-    if (vicii.allow_bad_lines) {
+    /* Check badline condition, trigger fetches (none while VIC-X CTRL bit 5,
+       X8, is latched for the line) */
+    if (vicii.allow_bad_lines && !vicx_nobadlines) {
         check_badline();
     }
 

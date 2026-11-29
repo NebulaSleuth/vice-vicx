@@ -49,7 +49,7 @@ struct snapshot_s;
 #define VICX_FEAT2_MATH     0x20    /* X6 maths unit */
 #define VICX_FEAT2_PORTOFS  0x40    /* X7 port offsets */
 #define VICX_FEAT2_NOBADL   0x80    /* X8 no-badlines bit */
-#define VICX_CAP_FEAT2      (VICX_FEAT2_HIRES | VICX_FEAT2_BITMAP2 | VICX_FEAT2_TEXT | VICX_FEAT2_OPAQUE0 | VICX_FEAT2_PIXBLIT | VICX_FEAT2_MATH | VICX_FEAT2_PORTOFS)
+#define VICX_CAP_FEAT2      (VICX_FEAT2_HIRES | VICX_FEAT2_BITMAP2 | VICX_FEAT2_TEXT | VICX_FEAT2_OPAQUE0 | VICX_FEAT2_PIXBLIT | VICX_FEAT2_MATH | VICX_FEAT2_PORTOFS | VICX_FEAT2_NOBADL)
 #define VICX_VRAM_SIZE      0x20000 /* 128 KB */
 #define VICX_REGSPACE_BASE  0x20000
 #define VICX_REGSPACE_SIZE  0x0a00  /* $20000-$209FF */
@@ -159,6 +159,7 @@ struct snapshot_s;
 #define VICX_CTRL_SPR       0x04
 #define VICX_CTRL_PALMAP    0x08
 #define VICX_CTRL_BGTRANS   0x10
+#define VICX_CTRL_NOBADL    0x20    /* v2 (X8): hide the VIC-II graphics, no badlines */
 
 int vicx_resources_init(void);
 void vicx_resources_shutdown(void);
@@ -176,6 +177,9 @@ void vicx_reset(void);
 void vicx_start_of_frame(void);
 void vicx_end_of_frame(void);
 void vicx_start_of_line(void);
+/* v2 (X8): CTRL bit 5 as latched for this raster line; the VIC-II skips its
+   badlines and draws its graphics as background while it is set */
+extern int vicx_nobadlines;
 void vicx_mix_line(uint8_t *dbuf, const uint8_t *src, uint8_t *wbuf, int *wbuf_valid,
                    unsigned int line);
 
