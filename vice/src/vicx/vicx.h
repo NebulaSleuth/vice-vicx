@@ -174,6 +174,7 @@ int vicx_window_for_page(unsigned int page);
 uint8_t vicx_window_read(uint16_t addr);
 void vicx_window_store(uint16_t addr, uint8_t value);
 void vicx_reset(void);
+void vicx_basic_reset(void);
 void vicx_start_of_frame(void);
 void vicx_end_of_frame(void);
 void vicx_start_of_line(void);

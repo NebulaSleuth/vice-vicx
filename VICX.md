@@ -37,6 +37,16 @@ argument after changing a `Makefile.am`. Only x64sc is built. `makeinfo`
 to the VIC-II. Enabled, VIC-X still starts locked and only answers at
 `$D040-$D06F` after the unlock sequence.
 
+`-vicxbasic <file>` (resource `VICXBasicImage`) installs VIC-X BASIC from
+its host image, `basic/build/vxbasic.bin` in the VIC-X repository, after
+every machine reset (not after `SYS 64738`, which is software). The image
+is a load address, `$9800`, then 14,080 bytes up to `$CEFF`. Once BASIC's
+cold start has copied its vectors to `$0300-$030B`, VICE writes the image to
+RAM (under the ROMs too) and copies the 12 bytes at `$C000`, the wedge's own
+vector block, to `$0300`. The wedge lowers BASIC's top of memory to `$9800`
+itself, before the first typed line runs. Setting the option while running
+installs at once, if BASIC's vectors are still the stock ones.
+
 ## Where the code is
 
 | File | Change |
@@ -44,7 +54,7 @@ to the VIC-II. Enabled, VIC-X still starts locked and only answers at
 | `src/vicx/vicx.c`, `vicx.h` | the VIC-X block: unlock, registers, ports, VRAM, register space, palette, layers, sprite engine, IRQ, snapshot module `VICX` |
 | `src/c64/c64.c` | `$D000-$D0FF` I/O device passes the full offset to VIC-X (mask `$ff`); `$D100-$D3FF` mirror writes cancel a partial unlock |
 | `src/c64/c64-snapshot.c` | writes/reads the `VICX` module (only written while VIC-X is enabled) |
-| `src/viciisc/vicii.c` | `vicii_reset()` resets and locks VIC-X |
+| `src/viciisc/vicii.c` | `vicii_reset()` resets and locks VIC-X, and arms the VIC-X BASIC install |
 | `src/viciisc/vicii-irq.c` | registers VIC-X as its own source on the CPU's IRQ line, and hands it `vicii_steal_cycles` for DMA |
 | `src/c64/c64memsc.c` | XRAM windows: patched copies of the memory tables while a window is on; `mem_mmu_translate` keeps cached opcode ranges out of windows |
 | `src/c64/cart/reu.c`, `reu.h` | `reu_get_ram()`: XRAM is the REU's memory |

@@ -71,6 +71,8 @@
 #include "resources.h"
 #include "snapshot.h"
 #include "types.h"
+#include "util.h"
+#include "lib.h"
 #include "vicii.h"
 #include "viciitypes.h"
 #include "vicii-mem.h"
@@ -1252,6 +1254,99 @@ void vicx_start_of_frame(void)
     irq_update();
 }
 
+/* ------------------------------------------------------------------------- */
+/* VIC-X BASIC installed by the host (v2-plan.md section 1.4)
+
+   The image (resource "VICXBasicImage") is basic/build/vxbasic.bin: a load
+   address, then the wedge as it sits in RAM.  After every reset, once
+   BASIC's cold start has set its vectors, it is written to RAM (under the
+   ROMs too) and the 12 bytes at $C000, the wedge's vector block, are
+   copied to $0300-$030B.  The wedge lowers BASIC's top of memory
+   itself, before the next typed line runs. */
+
+#define BASIC_IMAGE_MAX 0x10000
+static char *basic_image_name = NULL;
+static uint8_t *basic_image = NULL;     /* load address, then the bytes */
+static int basic_image_len = 0;
+static int basic_pending = 0;
+
+static int load_basic_image(const char *name)
+{
+    FILE *f;
+    uint8_t *buf;
+    size_t n;
+
+    lib_free(basic_image);
+    basic_image = NULL;
+    basic_image_len = 0;
+    if (name == NULL || *name == '\0') {
+        return 0;
+    }
+    f = fopen(name, "rb");
+    if (f == NULL) {
+        log_error(vicx_log, "VIC-X BASIC image '%s' not found.", name);
+        return -1;
+    }
+    buf = lib_malloc(BASIC_IMAGE_MAX + 3);
+    n = fread(buf, 1, BASIC_IMAGE_MAX + 3, f);
+    fclose(f);
+    if (n < 3 + 12 || n > BASIC_IMAGE_MAX + 2
+        || (buf[0] | (buf[1] << 8)) + (n - 2) > 0x10000
+        || (buf[0] | (buf[1] << 8)) > 0xC000
+        || (buf[0] | (buf[1] << 8)) + (n - 2) < 0xC00C) {
+        log_error(vicx_log, "'%s' is not a VIC-X BASIC image (it must cover $C000-$C00B).", name);
+        lib_free(buf);
+        return -1;
+    }
+    basic_image = buf;
+    basic_image_len = (int)n;
+    return 0;
+}
+
+/* Called by the VIC-II reset: install once the cold start has set the vectors. */
+void vicx_basic_reset(void)
+{
+    basic_pending = (basic_image != NULL);
+}
+
+/* BASIC's cold start has copied its vectors to $0300-$030B (after the
+   KERNAL's RAM test, and before READY.; nothing later in the cold start
+   touches $0300 or the image's RAM).  All 12 bytes, so the copy loop is
+   finished. */
+static int basic_ready(void)
+{
+    static const uint8_t stock[12] = {
+        0x8b, 0xe3, 0x83, 0xa4, 0x7c, 0xa5, 0x1a, 0xa7, 0xe4, 0xa7, 0x86, 0xae
+    };
+    int i;
+
+    for (i = 0; i < 12; i++) {
+        if (mem_read_screen((uint16_t)(0x0300 + i)) != stock[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void basic_install_check(void)
+{
+    unsigned int load, i;
+
+    if (!basic_pending || !basic_ready()) {
+        return;
+    }
+    basic_pending = 0;
+    load = basic_image[0] | (basic_image[1] << 8);
+    for (i = 0; i < (unsigned int)basic_image_len - 2; i++) {
+        mem_inject(load + i, basic_image[2 + i]);
+    }
+    for (i = 0; i < 12; i++) {
+        mem_inject(0x0300 + i, basic_image[2 + 0xC000 - load + i]);
+    }
+    log_message(vicx_log, "VIC-X BASIC installed ($%04X-$%04X).", load,
+                load + (unsigned int)basic_image_len - 3);
+}
+
 /* The frame is finished and about to be shown: free the slots no line used,
    and give the canvas the palette this frame needs. */
 void vicx_end_of_frame(void)
@@ -1259,6 +1354,7 @@ void vicx_end_of_frame(void)
     unsigned int s;
     int freed = 0;
 
+    basic_install_check();
     if (!vicx_enabled || !vicx.colour_active) {
         return;
     }
@@ -1915,6 +2011,22 @@ static int set_vicx_enabled(int value, void *param)
     return 0;
 }
 
+static int set_basic_image_name(const char *name, void *param)
+{
+    if (load_basic_image(name) < 0) {
+        return -1;
+    }
+    util_string_set(&basic_image_name, name);
+    basic_pending = (basic_image != NULL);  /* install now, too */
+    return 0;
+}
+
+static const resource_string_t resources_string[] = {
+    { "VICXBasicImage", "", RES_EVENT_NO, NULL,
+      &basic_image_name, set_basic_image_name, NULL },
+    RESOURCE_STRING_LIST_END
+};
+
 static const resource_int_t resources_int[] = {
     { "VICXEnable", 0, RES_EVENT_STRICT, (resource_value_t)0,
       &vicx_enabled, set_vicx_enabled, NULL },
@@ -1928,11 +2040,18 @@ int vicx_resources_init(void)
     }
     memset(&vicx, 0, sizeof(vicx));
     vicx_reset();
+    if (resources_register_string(resources_string) < 0) {
+        return -1;
+    }
     return resources_register_int(resources_int);
 }
 
 void vicx_resources_shutdown(void)
 {
+    lib_free(basic_image_name);
+    basic_image_name = NULL;
+    lib_free(basic_image);
+    basic_image = NULL;
 }
 
 static const cmdline_option_t cmdline_options[] =
@@ -1943,6 +2062,9 @@ static const cmdline_option_t cmdline_options[] =
     { "+vicx", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
       NULL, NULL, "VICXEnable", (resource_value_t)0,
       NULL, "Disable the VIC-X graphics extension (stock VIC-II)" },
+    { "-vicxbasic", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
+      NULL, NULL, "VICXBasicImage", NULL,
+      "<Name>", "Install VIC-X BASIC from this image (vxbasic.bin) after every reset" },
     CMDLINE_LIST_END
 };
 

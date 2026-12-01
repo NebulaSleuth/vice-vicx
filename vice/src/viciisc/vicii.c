@@ -341,6 +341,7 @@ void vicii_reset(void)
 
     /* every reset locks VIC-X and restores its defaults */
     vicx_reset();
+    vicx_basic_reset();     /* and VIC-X BASIC, if set, installs again */
 }
 
 /* called at powerup */
