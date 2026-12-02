@@ -40,7 +40,8 @@ struct snapshot_s;
 /* CAP_FEAT ($D047) and CAP_FEAT2 ($D05C, v2) */
 #define VICX_CAP_FEAT_V1    0x1f    /* tiles, bitmaps, sprites, blitter, windows */
 #define VICX_CAP_FEAT_FEAT2 0x80    /* CAP_FEAT2 is valid */
-#define VICX_CAP_FEAT       (VICX_CAP_FEAT_V1 | VICX_CAP_FEAT_FEAT2)
+#define VICX_CAP_FEAT_KAWARI 0x40   /* the Kawari front-end (v2) */
+#define VICX_CAP_FEAT       (VICX_CAP_FEAT_V1 | VICX_CAP_FEAT_KAWARI | VICX_CAP_FEAT_FEAT2)
 #define VICX_FEAT2_HIRES    0x01    /* X1 hires layers */
 #define VICX_FEAT2_BITMAP2  0x02    /* X2 2-bit bitmap */
 #define VICX_FEAT2_TEXT     0x04    /* X3 text layer */
@@ -129,6 +130,7 @@ struct snapshot_s;
 #define VICX_LMODE_EXTMASK      0x60    /* v2: extended mode (X2 2-bit, X3 text, 1-bit) */
 #define VICX_LMODE_EXT_BITMAP2  0x20    /* v2 (X2): 2-bit bitmap, four pixels a byte */
 #define VICX_LMODE_EXT_TEXT     0x40    /* v2 (X3): text layer */
+#define VICX_LMODE_TEXT_SWAP    0x01    /* v2 (X3) text: the two character sets swapped */
 #define VICX_LMODE_EXT_BITMAP1  0x60    /* v2 (X3): 1-bit bitmap, eight pixels a byte */
 #define VICX_LMODE_HIRES        0x80    /* v2 (X1): 640 across; 4-bit bitmaps, 4-bit 16x16 tiles, the extended modes */
 #define VICX_FONT_SIZE          4096    /* v2 (X3): a text layer's two character sets */
@@ -181,6 +183,8 @@ void vicx_start_of_line(void);
 /* v2 (X8): CTRL bit 5 as latched for this raster line; the VIC-II skips its
    badlines and draws its graphics as background while it is set */
 extern int vicx_nobadlines;
+extern int vicx_hidegfx;        /* VIC-II graphics hidden (X8, Kawari hires) */
+int vicx_kawari_active(void);
 void vicx_mix_line(uint8_t *dbuf, const uint8_t *src, uint8_t *wbuf, int *wbuf_valid,
                    unsigned int line);
 

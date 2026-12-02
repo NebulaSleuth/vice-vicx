@@ -47,6 +47,13 @@ vector block, to `$0300`. The wedge lowers BASIC's top of memory to `$9800`
 itself, before the first typed line runs. Setting the option while running
 installs at once, if BASIC's vectors are still the stock ones.
 
+With VIC-X enabled, the Kawari front-end is there too (VIC-X's
+`notes/v2-plan.md` section 8): "VIC2" at `$D03F` unlocks VIC-II Kawari's
+registers at `$D02F-$D03F`, and its ports, maths, overlay, palette, modes,
+DMA and blitter run on the VIC-X engine. It is never unlocked together with
+VIC-X. Kawari's own tests, 80-column driver and demos run through
+`tests/run-kawari.py` in the VIC-X repository.
+
 ## Where the code is
 
 | File | Change |
@@ -59,6 +66,7 @@ installs at once, if BASIC's vectors are still the stock ones.
 | `src/c64/c64memsc.c` | XRAM windows: patched copies of the memory tables while a window is on; `mem_mmu_translate` keeps cached opcode ranges out of windows |
 | `src/c64/cart/reu.c`, `reu.h` | `reu_get_ram()`: XRAM is the REU's memory |
 | `src/viciisc/vicii-cycle.c` | start of frame: FRAME counter and canvas palette update; start of line: VIC-X latches CTRL and the layer setup |
+| `src/viciisc/vicii-draw-cycle.c` (`vicx_hidegfx`) | VIC-II graphics drawn as `$D021` background on lines where X8 or a Kawari hires mode hides them |
 | `src/viciisc/vicii-draw-cycle.c`, `viciitypes.h` | `vicii.xbgbuf[]`: where each line-buffer pixel came from (foreground, `$D021`, border) |
 | `src/viciisc/vicii.c` (`vicii_raster_draw_handler`) | mixes the layers into the finished line before it is drawn |
 | `src/viciisc/vicii-resources.c`, `vicii-cmdline-options.c` | register the resource and options |
@@ -79,6 +87,13 @@ entries for the remap alone, 256 with a layer; entries 0-15 are the stock
 colours unless the remap is on.
 
 ## Limitations
+
+- Kawari front-end: DMA that touches C64 RAM holds the CPU, as VIC-X DMA
+  does, where a Kawari uses idle VIC-II cycles, so cycle-timed Kawari code
+  (krps) sees different timing. `$D011/$D016` scroll in hires modes, hires
+  pixels in sprite-background collisions and the undocumented mode 001 are
+  not modelled. A Kawari operation waiting behind another is not kept in
+  snapshots.
 
 - The canvas palette is rebuilt once per frame, so a palette change in the
   middle of a frame shows from the next frame. A true per-pixel 24-bit path

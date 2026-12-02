@@ -76,6 +76,7 @@
 #include "vicii.h"
 #include "viciitypes.h"
 #include "vicii-mem.h"
+#include "vicii-irq.h"
 #include "video.h"
 #include "videoarch.h"
 #include "vicx.h"
@@ -785,9 +786,12 @@ static unsigned long dma_run(const uint8_t *d)
     return c64 ? 0 : bytes;
 }
 
+static void kw_dma_finished(void);
+
 static void dma_finish(void)
 {
     vicx.dma_busy = 0;
+    kw_dma_finished();
     if (vicx.dma_irq_pending) {
         vicx.dma_irq_pending = 0;
         vicx.irq_stat |= VICX_IRQ_DMA;
@@ -1067,6 +1071,492 @@ static void unlock_write(uint8_t value)
 }
 
 /* ------------------------------------------------------------------------- */
+/* v2: the Kawari front-end (v2-plan.md section 8)
+
+   Written from VIC-II Kawari's doc/REGISTERS.md and from how its own
+   software uses the registers, not from its HDL.  It owns no pixels:
+   ports A/B are VIC-X ports 0/1, IDX their offsets (X7), the maths unit is
+   X6, the palette is entries 0-15, a hires mode is drawn by layer 0 with a
+   setup made here at the start of each line, and DMA and the blitter run
+   as one descriptor through the DMA engine. */
+
+#define KW_FIRST_REG    0x2f
+#define KW_LAST_REG     0x3f
+#define KW_FLAGS_REG    0x3f
+#define KW_IRQ_DMA      0x10    /* $D019/$D01A bit 4 */
+#define KW_VERSION_MAJ  1
+#define KW_VERSION_MIN  16      /* overlay DMA and the DMA IRQ */
+#define KW_CAP_LO       0x8a    /* DVI, configurable RGB palette, hires modes */
+#define KW_SPI_STATUS   0x20    /* flash locked, extensions allowed, saves locked */
+
+typedef struct kawari_s {
+    int unlocked;
+    int seq;                    /* "VIC2" bytes matched so far (0-3) */
+    int active;                 /* unlocked once since reset: display and palette */
+    uint8_t ops[4];             /* $D02F-$D032 as written */
+    uint8_t mode1, mode2;       /* VIDEO_MODE1/2 */
+    uint8_t flags;              /* VIDEO_MEM_FLAGS, bits 0-3, 5, 6 */
+    uint8_t overlay[256];
+    uint8_t blit[8];            /* op 32: width, height, pointer, x (2 each)... */
+    uint8_t blit_y, blit_stride;
+    int pending;                /* 0, or the operation the engine is running */
+    int queued;                 /* 0, or an operation waiting for the engine */
+    uint8_t queue[VICX_DMADESC_SIZE];
+    /* latched at the start of the line */
+    int line_on;                /* hires on this line */
+    uint8_t line_layer[VICX_LAYER_SETUP_SIZE];
+} kawari_t;
+
+static kawari_t kw;
+
+int vicx_hidegfx = 0;           /* VIC-II graphics hidden on this line (X8, Kawari hires) */
+
+static const uint8_t kw_key[4] = { 86, 73, 67, 50 };   /* "VIC2" */
+
+static void kw_reset(void)
+{
+    memset(&kw, 0, sizeof(kw));
+    kw.overlay[0] = 86;
+    kw.overlay[1] = 73;
+    kw.overlay[2] = 67;
+    kw.overlay[3] = 50;
+    memcpy(&kw.overlay[0x90], "VICX", 4);
+}
+
+/* Kawari's chip model numbers: 0 6567R8, 1 6569R3, 2 6567R56A */
+static uint8_t kw_chip(void)
+{
+    switch (vicii.cycles_per_line) {
+        case 65: return 0;
+        case 64: return 2;
+        default: return 1;
+    }
+}
+
+static uint8_t kw_overlay_read(unsigned int a)
+{
+    a &= 0xff;
+    if (a >= 0x40 && a < 0x80 && (a & 3) != 3) {
+        if (vicx.stock_palette_pending) {
+            palette_load_stock();
+        }
+        return (uint8_t)(vicx.regspace[a - 0x40] >> 2);
+    }
+    switch (a) {
+        case 0x1f: return kw_chip();
+        case 0x83: return KW_VERSION_MAJ;
+        case 0x84: return KW_VERSION_MIN;
+        case 0x87: return KW_CAP_LO;
+        case 0x88: return 0;
+        default:   return kw.overlay[a];
+    }
+}
+
+static void kw_overlay_write(unsigned int a, uint8_t v)
+{
+    a &= 0xff;
+    if (a >= 0x40 && a < 0x80 && (a & 3) != 3) {
+        v &= 0x3f;
+        port_mem_write(VICX_REGSPACE_BASE + a - 0x40, (uint8_t)((v << 2) | (v >> 4)));
+        return;
+    }
+    if (a == 0x1f || a == 0x83 || a == 0x84 || a == 0x87 || a == 0x88 || (a >= 0x90 && a < 0xa0)) {
+        return;                                 /* read-only here */
+    }
+    kw.overlay[a] = v;
+}
+
+static int kw_func(int p)
+{
+    return (kw.flags >> (2 * p)) & 3;
+}
+
+static uint16_t kw_addr(int p)
+{
+    return (uint16_t)(vicx.port[p].addr & 0xffff);
+}
+
+/* With VIDEO_MEM_FLAGS bit 5 a port's data reaches overlay byte (address
+   & $FF): Kawari's demos write the palette with the high byte left at $80
+   after a 32 KB copy. */
+static int kw_in_overlay(int p)
+{
+    return (kw.flags & 0x20) != 0;
+}
+
+static void kw_step(int p)
+{
+    switch (kw_func(p)) {
+        case 1: vicx.port[p].addr = (kw_addr(p) + 1) & 0xffff; break;
+        case 2: vicx.port[p].addr = (kw_addr(p) - 1) & 0xffff; break;
+        default: break;
+    }
+}
+
+static uint8_t kw_data_read(int p, int side_effects)
+{
+    uint8_t v;
+
+    if (kw_in_overlay(p)) {
+        v = kw_overlay_read(kw_addr(p));
+    } else {
+        v = port_mem_read((uint32_t)((kw_addr(p) + vicx.port[p].ofs) & 0xffff));
+    }
+    if (side_effects) {
+        kw_step(p);
+    }
+    return v;
+}
+
+static void kw_data_write(int p, uint8_t v)
+{
+    if (kw_in_overlay(p)) {
+        kw_overlay_write(kw_addr(p), v);
+    } else {
+        port_mem_write((uint32_t)((kw_addr(p) + vicx.port[p].ofs) & 0xffff), v);
+    }
+    kw_step(p);
+}
+
+/* The end of a Kawari operation: the IDX registers (a blit: port B's
+   address high byte) read 0, and $D019 bit 4 is set. */
+static void kw_done(void)
+{
+    if (kw.pending == 64) {
+        vicx.port[1].addr &= 0x00ff;
+    } else {
+        vicx.port[0].ofs = vicx.port[1].ofs = 0;
+    }
+    kw.pending = 0;
+    vicii.irq_status |= KW_IRQ_DMA;
+    vicii_irq_set_line();
+}
+
+/* Run one descriptor for the front-end, as dma_start does for DMA_CMD.
+   Busy time at Kawari's rates where it is faster: fills 32 bytes a cycle
+   (copies are 8 a cycle on both). */
+static void kw_run(const uint8_t *d, int op)
+{
+    unsigned long background;
+
+    kw.pending = op;
+    background = d ? dma_run(d) : 0;
+    if (op == 4) {
+        background = (background + 3) / 4;
+    }
+    vicx.dma_busy = 1;
+    if (background > 0 && dma_alarm) {
+        vicx.dma_done_clk = maincpu_clk
+            + (background + VICX_DMA_BYTES_PER_CYCLE - 1) / VICX_DMA_BYTES_PER_CYCLE;
+        alarm_set(dma_alarm, vicx.dma_done_clk);
+    } else {
+        dma_finish();
+    }
+}
+
+static void put_le(uint8_t *p, uint32_t v, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        p[i] = (uint8_t)(v >> (8 * i));
+    }
+}
+
+/* A write to $D03B with both ports in function 3 (DMA). */
+static void kw_dma(uint8_t op)
+{
+    uint8_t d[VICX_DMADESC_SIZE];
+    unsigned int len = vicx.port[0].ofs | (vicx.port[1].ofs << 8);
+    uint32_t a = kw_addr(0), b = kw_addr(1);
+    uint32_t bank = (uint32_t)vicii.vbank_phi1 & 0xc000;
+    unsigned int i;
+
+    memset(d, 0, sizeof(d));
+    switch (op) {
+        case 1:
+        case 2:
+            if (kw.flags & 0x20) {
+                /* into the overlay: the palette part (krps); a byte at a time */
+                for (i = 0; i < len; i++) {
+                    unsigned int k = (op == 2) ? len - 1 - i : i;
+                    unsigned int t = (a + k) & 0xff;
+                    if (t >= 0x40 && t < 0x80) {
+                        kw_overlay_write(t, vicx.vram[(b + k) & 0xffff]);
+                    }
+                }
+                if (!vicx.dma_busy) {
+                    kw_run(NULL, op);       /* done at once */
+                }
+                return;
+            }
+            d[0] = VICX_DMA_OP_COPY;
+            d[1] = VICX_DMA_SPACE_VRAM | (VICX_DMA_SPACE_VRAM << 2) | (op == 2 ? VICX_DMA_BACKWARD : 0);
+            put_le(&d[2], b, 4);
+            put_le(&d[6], a, 4);
+            put_le(&d[10], len, 2);
+            break;
+        case 4:
+            d[0] = VICX_DMA_OP_FILL;
+            d[1] = VICX_DMA_SPACE_VRAM << 2;
+            put_le(&d[6], a, 4);
+            put_le(&d[10], len, 2);
+            d[18] = (uint8_t)b;
+            break;
+        case 8:
+            d[0] = VICX_DMA_OP_COPY;
+            d[1] = VICX_DMA_SPACE_C64 | (VICX_DMA_SPACE_VRAM << 2);
+            put_le(&d[2], bank | (b & 0x3fff), 4);
+            put_le(&d[6], a, 4);
+            put_le(&d[10], len, 2);
+            break;
+        case 16:
+            d[0] = VICX_DMA_OP_COPY;
+            d[1] = VICX_DMA_SPACE_VRAM | (VICX_DMA_SPACE_C64 << 2);
+            put_le(&d[2], b, 4);
+            put_le(&d[6], bank | (a & 0x3fff), 4);
+            put_le(&d[10], len, 2);
+            break;
+        case 32:
+            /* the blit source: width, height, pointer, x, y, stride */
+            kw.blit[0] = kw.ops[0];
+            kw.blit[1] = kw.ops[1];
+            kw.blit[2] = kw.ops[2];
+            kw.blit[3] = kw.ops[3];
+            kw.blit[4] = vicx.port[0].ofs;
+            kw.blit[5] = vicx.port[1].ofs;
+            kw.blit[6] = (uint8_t)a;
+            kw.blit[7] = (uint8_t)(a >> 8);
+            kw.blit_y = (uint8_t)b;
+            kw.blit_stride = (uint8_t)(b >> 8);
+            return;
+        case 64: {
+            unsigned int m = (kw.mode1 >> 5) & 7;
+            unsigned int depth, shift, pmask;
+            unsigned int w = ((kw.blit[0] & 3) << 8) | kw.blit[1];
+            unsigned int h = ((kw.blit[2] & 3) << 8) | kw.blit[3];
+            unsigned int sx = kw.blit[6] | (kw.blit[7] << 8);
+            uint32_t sp = (uint32_t)((kw.blit[4] << 8) | kw.blit[5]);
+            uint32_t dp = (uint32_t)((vicx.port[0].ofs << 8) | vicx.port[1].ofs);
+            unsigned int dx = a, dy = b & 0xff, ds = (b >> 8) & 0xff;
+            uint8_t fl = kw.ops[0];
+
+            if (m == 2 || m == 4) {
+                depth = 2;              /* 4-bit */
+            } else if (m == 3) {
+                depth = 1;              /* 2-bit */
+            } else {
+                if (!vicx.dma_busy) {
+                    kw_run(NULL, op);       /* other modes: undefined, nothing */
+                }
+                return;
+            }
+            shift = 3 - depth;
+            pmask = (1u << shift) - 1;
+            d[0] = VICX_DMA_OP_PIXCOPY;
+            d[1] = VICX_DMA_SPACE_VRAM | (VICX_DMA_SPACE_VRAM << 2) | VICX_DMA_2D;
+            put_le(&d[2], (sp + kw.blit_y * kw.blit_stride + (sx >> shift)) & 0xffff, 4);
+            put_le(&d[6], (dp + dy * ds + (dx >> shift)) & 0xffff, 4);
+            put_le(&d[10], w, 2);
+            put_le(&d[12], h, 2);
+            put_le(&d[14], kw.blit_stride, 2);
+            put_le(&d[16], ds, 2);
+            if (fl & 0x08) {
+                d[28] = (uint8_t)(depth | VICX_DMA_PIX_SKIP);
+                d[19] = (uint8_t)(fl >> 4);
+            } else {
+                d[28] = (uint8_t)(depth | ((fl & 3) << 2));
+            }
+            d[29] = (uint8_t)(sx & pmask);
+            d[30] = (uint8_t)(dx & pmask);
+            break;
+        }
+        default:
+            return;
+    }
+    if (vicx.dma_busy) {
+        /* the engine is still on the last one (a Kawari fills 80 bytes in
+           3 cycles; the 80-column driver starts the next fill at once):
+           this one waits its turn, with the registers as they are now */
+        memcpy(kw.queue, d, sizeof(d));
+        kw.queued = op;
+        return;
+    }
+    kw_run(d, op);
+}
+
+static uint8_t kw_reg_read(uint16_t reg, int side_effects)
+{
+    switch (reg) {
+        case 0x2f: case 0x30: case 0x31: case 0x32:
+            return (uint8_t)(vicx.math_r >> (8 * (0x32 - reg)));
+        case 0x33: return vicx.math_flags & 0x01;
+        case 0x34: return KW_SPI_STATUS;
+        case 0x35: return vicx.port[0].ofs;
+        case 0x36: return vicx.port[1].ofs;
+        case 0x37: return kw.mode1;
+        case 0x38: return kw.mode2;
+        case 0x39: return (uint8_t)kw_addr(0);
+        case 0x3a: return (uint8_t)(kw_addr(0) >> 8);
+        case 0x3b: return kw_data_read(0, side_effects && kw_func(0) != 3);
+        case 0x3c: return (uint8_t)kw_addr(1);
+        case 0x3d: return (uint8_t)(kw_addr(1) >> 8);
+        case 0x3e: return kw_data_read(1, side_effects && kw_func(1) != 3);
+        default:   return kw.flags;             /* $D03F */
+    }
+}
+
+static void kw_relock(void)
+{
+    kw.unlocked = 0;
+    kw.seq = 0;
+    vicii.regs[0x1a] &= (uint8_t)~KW_IRQ_DMA;
+    vicii.irq_status &= (uint8_t)~KW_IRQ_DMA;
+    vicii_irq_set_line();
+}
+
+static void kw_reg_write(uint16_t reg, uint8_t value)
+{
+    static const uint8_t math_code[4] = { 0, 2, 1, 3 };
+
+    switch (reg) {
+        case 0x2f: case 0x30: case 0x31: case 0x32:
+            kw.ops[reg - 0x2f] = value;
+            break;
+        case 0x33:
+            if (value < 4) {
+                vicx.math_a = (uint16_t)((kw.ops[0] << 8) | kw.ops[1]);
+                vicx.math_b = (uint16_t)((kw.ops[2] << 8) | kw.ops[3]);
+                math_start(math_code[value]);
+            }
+            break;
+        case 0x34:
+            break;                              /* SPI: nothing */
+        case 0x35: vicx.port[0].ofs = value; break;
+        case 0x36: vicx.port[1].ofs = value; break;
+        case 0x37: kw.mode1 = value; break;
+        case 0x38: kw.mode2 = value; break;
+        case 0x39: vicx.port[0].addr = (kw_addr(0) & 0xff00) | value; break;
+        case 0x3a: vicx.port[0].addr = (kw_addr(0) & 0x00ff) | (value << 8); break;
+        case 0x3b:
+            if ((kw.flags & 0x0f) == 0x0f) {
+                kw_dma(value);
+            } else {
+                kw_data_write(0, value);
+            }
+            break;
+        case 0x3c: vicx.port[1].addr = (kw_addr(1) & 0xff00) | value; break;
+        case 0x3d: vicx.port[1].addr = (kw_addr(1) & 0x00ff) | (value << 8); break;
+        case 0x3e:
+            if (kw_func(1) != 3) {
+                kw_data_write(1, value);
+            }
+            break;
+        default:                                /* $D03F */
+            if (value & 0x80) {
+                kw_relock();
+            } else {
+                kw.flags = value & 0x6f;
+            }
+            break;
+    }
+}
+
+/* A write to $D03F while locked: the "VIC2" sequence.  Refused while VIC-X
+   is unlocked. */
+static void kw_key_write(uint8_t value)
+{
+    if (vicx.unlocked) {
+        kw.seq = 0;
+        return;
+    }
+    if (value == kw_key[kw.seq]) {
+        if (++kw.seq == 4) {
+            kw.seq = 0;
+            kw.unlocked = 1;
+            kw.active = 1;
+        }
+    } else {
+        kw.seq = (value == kw_key[0]) ? 1 : 0;
+    }
+}
+
+/* VIC-X unlocked after a relock: Kawari mode ends. */
+static void kw_end(void)
+{
+    kw.active = 0;
+    kw.mode1 = 0;
+}
+
+/* The line's layer 0 setup for a hires mode, or 0 for no layer. */
+static int kw_make_layer(uint8_t *l)
+{
+    unsigned int m = (kw.mode1 >> 5) & 7;
+
+    memset(l, 0, VICX_LAYER_SETUP_SIZE);
+    switch (m) {
+        case 0: {
+            uint32_t mat = (uint32_t)(kw.mode2 & 0x0f) * 0x800;
+            uint32_t att = (uint32_t)(kw.mode2 >> 4) * 0x800;
+            uint32_t chr = (uint32_t)(kw.mode1 & 7) * 0x1000;
+            unsigned int cur = ((kw.overlay[0x85] | (kw.overlay[0x86] << 8)) - mat) & 0xffff;
+            l[0] = VICX_LMODE_EXT_TEXT | VICX_LMODE_HIRES | VICX_LMODE_OPAQUE0
+                   | ((vicii.regs[0x18] & 0x02) ? VICX_LMODE_TEXT_SWAP : 0);
+            put_le(&l[2], mat, 3);
+            put_le(&l[5], chr, 3);
+            l[12] = 80;
+            l[15] = vicii.regs[0x21] & 0x0f;
+            put_le(&l[16], att, 3);
+            if (cur < 2000) {
+                l[19] = (uint8_t)(cur % 80);
+                l[20] = (uint8_t)(cur / 80);
+            } else {
+                l[20] = 0xff;
+            }
+            l[21] = (7 << 3) | 0x40;            /* lines 0-7, blinking */
+            l[22] = 16;
+            return 1;
+        }
+        case 2:
+            l[0] = VICX_LMODE_BITMAP4 | VICX_LMODE_OPAQUE0;
+            put_le(&l[2], (uint32_t)(kw.mode2 & 1) * 0x8000, 3);
+            l[12] = 160;
+            return 1;
+        case 3:
+            l[0] = VICX_LMODE_EXT_BITMAP2 | VICX_LMODE_HIRES | VICX_LMODE_OPAQUE0;
+            put_le(&l[2], (uint32_t)(kw.mode2 & 1) * 0x8000, 3);
+            l[12] = 160;
+            l[14] = (uint8_t)(((kw.mode2 >> 4) & 3) << 4);
+            return 1;
+        case 4:
+            l[0] = VICX_LMODE_BITMAP4 | VICX_LMODE_DOUBLEWIDTH | VICX_LMODE_OPAQUE0;
+            put_le(&l[2], (uint32_t)(kw.mode2 & 3) * 0x4000, 3);
+            l[12] = 80;
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+int vicx_kawari_active(void)
+{
+    return vicx_enabled && kw.active;
+}
+
+static void kw_dma_finished(void)
+{
+    if (kw.queued) {
+        int op = kw.queued;
+        kw.queued = 0;
+        kw.pending = 0;
+        vicii.irq_status |= KW_IRQ_DMA;     /* the one that ended */
+        vicii_irq_set_line();
+        kw_run(kw.queue, op);
+    } else if (kw.pending) {
+        kw_done();
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /* I/O hooks */
 
 void vicx_d000_store(uint16_t addr, uint8_t value)
@@ -1080,7 +1570,14 @@ void vicx_d000_store(uint16_t addr, uint8_t value)
 
     if (addr == VICX_UNLOCK_REG) {
         int was_unlocked = vicx.unlocked;
+        if (kw.unlocked) {
+            vicii_store(addr, value);   /* refused while Kawari is unlocked */
+            return;
+        }
         unlock_write(value);
+        if (!was_unlocked && vicx.unlocked && kw.active) {
+            kw_end();
+        }
         if (!was_unlocked) {
             vicii_store(addr, value);   /* stock: $D02F mirror, no effect */
         }
@@ -1089,6 +1586,30 @@ void vicx_d000_store(uint16_t addr, uint8_t value)
 
     /* any other write to the VIC-II cancels a partial unlock */
     vicx.seq = 0;
+
+    /* v2: the Kawari front-end, $D02F-$D03F while unlocked; $D03F's
+       "VIC2" sequence while locked; $D019/$D01A bit 4 */
+    if (kw.unlocked) {
+        if (addr >= KW_FIRST_REG && addr <= KW_LAST_REG) {
+            kw_reg_write(addr, value);
+            return;
+        }
+        if (addr == 0x19) {
+            if (value & KW_IRQ_DMA) {
+                vicii.irq_status &= (uint8_t)~KW_IRQ_DMA;
+            }
+            vicii_store(addr, value);
+            return;
+        }
+        if (addr == 0x1a) {
+            vicii_store(addr, value);
+            vicii.regs[0x1a] |= value & KW_IRQ_DMA;
+            vicii_irq_set_line();
+            return;
+        }
+    } else if (addr == KW_FLAGS_REG) {
+        kw_key_write(value);
+    }
 
     if (vicx.unlocked && addr >= VICX_FIRST_REG && addr <= VICX_LAST_REG) {
         reg_write(addr, value);
@@ -1111,6 +1632,17 @@ uint8_t vicx_d000_read(uint16_t addr)
     if (vicx_enabled && vicx.unlocked && addr >= VICX_FIRST_REG && addr <= VICX_LAST_REG) {
         return reg_read(addr, 1);
     }
+    if (vicx_enabled && kw.unlocked) {
+        if (addr >= KW_FIRST_REG && addr <= KW_LAST_REG) {
+            return kw_reg_read(addr, 1);
+        }
+        if (addr == 0x19) {
+            return (uint8_t)((vicii_read(addr) & ~KW_IRQ_DMA) | (vicii.irq_status & KW_IRQ_DMA));
+        }
+        if (addr == 0x1a) {
+            return (uint8_t)((vicii_read(addr) & ~KW_IRQ_DMA) | (vicii.regs[0x1a] & KW_IRQ_DMA));
+        }
+    }
     return vicii_read(addr);
 }
 
@@ -1119,6 +1651,17 @@ uint8_t vicx_d000_peek(uint16_t addr)
     addr &= 0xff;
     if (vicx_enabled && vicx.unlocked && addr >= VICX_FIRST_REG && addr <= VICX_LAST_REG) {
         return reg_read(addr, 0);
+    }
+    if (vicx_enabled && kw.unlocked) {
+        if (addr >= KW_FIRST_REG && addr <= KW_LAST_REG) {
+            return kw_reg_read(addr, 0);
+        }
+        if (addr == 0x19) {
+            return (uint8_t)((vicii_peek(addr) & ~KW_IRQ_DMA) | (vicii.irq_status & KW_IRQ_DMA));
+        }
+        if (addr == 0x1a) {
+            return (uint8_t)((vicii_peek(addr) & ~KW_IRQ_DMA) | (vicii.regs[0x1a] & KW_IRQ_DMA));
+        }
     }
     return vicii_peek(addr);
 }
@@ -1140,6 +1683,9 @@ int vicx_dump(void)
             vicx.math_a, vicx.math_b, (unsigned int)vicx.math_r, vicx.math_flags);
     mon_out("VERSION: $%02X  CAP_FEAT2: $%02X  STATUS2: $%02X\n",
             (unsigned int)VICX_VERSION, (unsigned int)VICX_CAP_FEAT2, vicx.status2);
+    mon_out("Kawari: %s%s  MODE1 $%02X  MODE2 $%02X  FLAGS $%02X\n",
+            kw.unlocked ? "unlocked" : "locked", kw.active ? ", active" : "",
+            kw.mode1, kw.mode2, kw.flags);
     return 0;
 }
 
@@ -1166,6 +1712,8 @@ void vicx_reset(void)
     vicx.math_r = 0;
     vicx.math_flags = 0;
     vicx.status2 = 0;
+    kw_reset();
+    vicx_hidegfx = 0;
     /* hide layers and sprites, clear DMA descriptors, reset the palette;
        VRAM keeps its contents across a reset, like C64 RAM */
     memset(vicx.regspace, 0, sizeof(vicx.regspace));
@@ -1237,7 +1785,13 @@ void vicx_start_of_frame(void)
 
     memcpy(vicx.spr_table, &vicx.regspace[VICX_SPRITES_OFFSET], sizeof(vicx.spr_table));
     if (VICX_CAP_FEAT2 & VICX_FEAT2_TEXT) {
-        text_frame(0, &vicx.regspace[VICX_LAYER0_OFFSET]);
+        if (kw.active && (kw.mode1 & 0x10)) {
+            uint8_t l[VICX_LAYER_SETUP_SIZE];
+            kw_make_layer(l);
+            text_frame(0, l);           /* the Kawari front-end's layer */
+        } else {
+            text_frame(0, &vicx.regspace[VICX_LAYER0_OFFSET]);
+        }
         text_frame(1, &vicx.regspace[VICX_LAYER1_OFFSET]);
     }
     {
@@ -1249,6 +1803,9 @@ void vicx_start_of_frame(void)
                                     VICX_WINDOW_FIRST_LINE - vicii.first_displayed_line);
         vicx.frame_bottom = clamp_edge(vicx.regspace[VICX_WIDE_OFFSET + 3],
                                        last - (VICX_WINDOW_FIRST_LINE + VICX_WINDOW_HEIGHT - 1));
+        if (kw.active) {
+            vicx.frame_top = vicx.frame_bottom = 0;
+        }
     }
     vicx.irq_stat |= VICX_IRQ_FRAME;
     irq_update();
@@ -1381,8 +1938,24 @@ void vicx_start_of_line(void)
     }
     vicx.line_ctrl = vicx.ctrl;
     vicx_nobadlines = (vicx.line_ctrl & VICX_CTRL_NOBADL) != 0;
+    vicx_hidegfx = vicx_nobadlines;
+    kw.line_on = 0;
+    if (kw.active) {
+        /* Kawari: its palette colours the VIC-II; a hires line is layer 0
+           with the front-end's setup, VIC-II graphics hidden and its
+           border and sprites in front */
+        vicx.line_ctrl |= VICX_CTRL_PALMAP;
+        if (kw.mode1 & 0x10) {
+            int on = kw_make_layer(kw.line_layer);
+            kw.line_on = 1;
+            vicx.line_ctrl = (uint8_t)((vicx.line_ctrl & ~(VICX_CTRL_L0 | VICX_CTRL_L1 | VICX_CTRL_SPR))
+                                       | (on ? VICX_CTRL_L0 : 0) | VICX_CTRL_BGTRANS);
+            vicx_hidegfx = 1;
+            vicx_nobadlines = !(kw.mode1 & 0x08);
+        }
+    }
     if (!vicx.colour_active
-        && (vicx.ctrl & (VICX_CTRL_PALMAP | VICX_CTRL_L0 | VICX_CTRL_L1 | VICX_CTRL_SPR))) {
+        && (vicx.line_ctrl & (VICX_CTRL_PALMAP | VICX_CTRL_L0 | VICX_CTRL_L1 | VICX_CTRL_SPR))) {
         colour_on();
     }
     if (vicx.colour_active) {
@@ -1408,6 +1981,11 @@ void vicx_start_of_line(void)
     }
     if (VICX_DBUF_WINDOW_X + VICX_WINDOW_WIDTH + vicx.line_right > VICX_WINDOW_MAX_WIDTH) {
         vicx.line_right = VICX_WINDOW_MAX_WIDTH - VICX_DBUF_WINDOW_X - VICX_WINDOW_WIDTH;
+    }
+    if (kw.line_on) {
+        memcpy(vicx.line_layer[0], kw.line_layer, VICX_LAYER_SETUP_SIZE);
+        vicx.line_order = 0;            /* VIC-II, then layer 0 */
+        vicx.line_left = vicx.line_right = 0;
     }
 }
 
@@ -1484,6 +2062,7 @@ static void layer_line(int li, const uint8_t *l, unsigned int y, uint8_t *out, u
         unsigned int ly = y + sy, row = ly >> 3, py = ly & 7;
         uint8_t bank = (uint8_t)((l[14] & 0x0f) << 4), bg = l[15];
         int shown = vicx.blink_on[li];
+        unsigned int swap = (l[0] & VICX_LMODE_TEXT_SWAP) ? 2048 : 0;   /* v2: the sets swapped */
         int cur = (l[20] != 0xff && l[20] == row && (l[21] & 7) <= py && py <= ((l[21] >> 3) & 7)
                    && (shown || !(l[21] & 0x40)));
         unsigned int lastc = 0xffffffffu;
@@ -1496,7 +2075,7 @@ static void layer_line(int li, const uint8_t *l, unsigned int y, uint8_t *out, u
                 uint32_t o = row * stride + c;
                 uint8_t ch = vram_at(base + o), a = vram_at(abase + o);
                 lastc = c;
-                g = vicx.font[li][((a & 0x80) ? 2048 : 0) + ch * 8 + py];
+                g = vicx.font[li][(((a & 0x80) ? 2048 : 0) ^ swap) + ch * 8 + py];
                 if ((a & 0x20) && py == 7) {
                     g = 0xff;                           /* underline */
                 }
@@ -2077,7 +2656,7 @@ int vicx_cmdline_options_init(void)
 /* snapshot */
 
 #define SNAP_MAJOR 0
-#define SNAP_MINOR 4
+#define SNAP_MINOR 5
 static const char snap_module_name[] = "VICX";
 
 int vicx_snapshot_write_module(snapshot_t *s)
@@ -2137,6 +2716,21 @@ int vicx_snapshot_write_module(snapshot_t *s)
         || SMW_BA(m, vicx.blink_p, 2) < 0
         || SMW_BA(m, vicx.blink_cnt, 2) < 0
         || SMW_BA(m, vicx.blink_on, 2) < 0) {
+        goto fail;
+    }
+    /* 0.5: the Kawari front-end */
+    if (SMW_B(m, (uint8_t)kw.unlocked) < 0
+        || SMW_B(m, (uint8_t)kw.seq) < 0
+        || SMW_B(m, (uint8_t)kw.active) < 0
+        || SMW_BA(m, kw.ops, sizeof(kw.ops)) < 0
+        || SMW_B(m, kw.mode1) < 0
+        || SMW_B(m, kw.mode2) < 0
+        || SMW_B(m, kw.flags) < 0
+        || SMW_BA(m, kw.overlay, sizeof(kw.overlay)) < 0
+        || SMW_BA(m, kw.blit, sizeof(kw.blit)) < 0
+        || SMW_B(m, kw.blit_y) < 0
+        || SMW_B(m, kw.blit_stride) < 0
+        || SMW_B(m, (uint8_t)kw.pending) < 0) {
         goto fail;
     }
     return snapshot_module_close(m);
@@ -2245,6 +2839,29 @@ int vicx_snapshot_read_module(snapshot_t *s)
         }
         vicx.blink_on[0] &= 1;
         vicx.blink_on[1] &= 1;
+    }
+    kw_reset();
+    if (!snapshot_version_is_smaller(major, minor, 0, 5)) {
+        uint8_t u, sq, ac, pe;
+        if (SMR_B(m, &u) < 0
+            || SMR_B(m, &sq) < 0
+            || SMR_B(m, &ac) < 0
+            || SMR_BA(m, kw.ops, sizeof(kw.ops)) < 0
+            || SMR_B(m, &kw.mode1) < 0
+            || SMR_B(m, &kw.mode2) < 0
+            || SMR_B(m, &kw.flags) < 0
+            || SMR_BA(m, kw.overlay, sizeof(kw.overlay)) < 0
+            || SMR_BA(m, kw.blit, sizeof(kw.blit)) < 0
+            || SMR_B(m, &kw.blit_y) < 0
+            || SMR_B(m, &kw.blit_stride) < 0
+            || SMR_B(m, &pe) < 0) {
+            goto fail;
+        }
+        kw.unlocked = u ? 1 : 0;
+        kw.seq = sq & 3;
+        kw.active = ac ? 1 : 0;
+        kw.flags &= 0x6f;
+        kw.pending = vicx.dma_busy ? pe : 0;
     }
     windows_changed();
     vicx.line_ctrl = vicx.ctrl;         /* the rest of this line as if latched */
