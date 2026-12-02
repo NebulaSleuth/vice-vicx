@@ -625,6 +625,9 @@ static unsigned long dma_run(const uint8_t *d)
     int mirror = (d[1] & VICX_DMA_MIRROR) != 0, backward = (d[1] & VICX_DMA_BACKWARD) != 0;
     int scaled = (op == VICX_DMA_OP_SCALED);
     uint32_t xstep = le16(&d[24]), ystep = le16(&d[26]);     /* 8.8 */
+    /* start fractions (CAP_BLIT bit 6), 256ths of a source byte and row */
+    uint32_t xfrac = (VICX_CAP_BLIT & VICX_CAP_BLIT_FRACTION) ? d[29] : 0;
+    uint32_t yfrac = (VICX_CAP_BLIT & VICX_CAP_BLIT_FRACTION) ? d[28] : 0;
     uint8_t fill = d[18], trans = d[19];
     int c64 = (dspace == VICX_DMA_SPACE_C64) || (op != VICX_DMA_OP_FILL && sspace == VICX_DMA_SPACE_C64);
     unsigned long bytes = 0;
@@ -657,8 +660,10 @@ static unsigned long dma_run(const uint8_t *d)
        write, as the hardware does */
     for (rr = 0; rr < height; rr++) {
         row = backward ? height - 1 - rr : rr;
-        /* scaled: destination row r shows source row (r * Y step) >> 8 */
-        unsigned int srow = scaled ? (unsigned int)((row * ystep) >> 8) : row;
+        /* scaled: destination row r shows source row (Y fraction + r * Y
+           step) >> 8; r counts from the first row as written, whichever
+           order the rows run in */
+        unsigned int srow = scaled ? (unsigned int)((yfrac + row * ystep) >> 8) : row;
         uint32_t s = twod ? src + (uint32_t)((int32_t)srow * sstride) : src;
         uint32_t t = twod ? dst + (uint32_t)((int32_t)row * dstride) : dst;
         for (ii = 0; ii < width; ii++) {
@@ -677,8 +682,9 @@ static unsigned long dma_run(const uint8_t *d)
                     dma_write(dspace, t + di, trans);
                 }
             } else {
-                /* scaled: byte i shows source byte (i * X step) >> 8 */
-                uint8_t v = dma_read(sspace, s + (scaled ? (uint32_t)((i * xstep) >> 8) : i));
+                /* scaled: byte i shows source byte (X fraction + i * X
+                   step) >> 8; i is the byte before mirror moves it */
+                uint8_t v = dma_read(sspace, s + (scaled ? (uint32_t)((xfrac + i * xstep) >> 8) : i));
                 if (op == VICX_DMA_OP_COPY || v != trans) {
                     dma_write(dspace, t + di, op == VICX_DMA_OP_REMAP ? table[v] : v);
                 }
