@@ -1102,6 +1102,7 @@ typedef struct kawari_s {
     int pending;                /* 0, or the operation the engine is running */
     int queued;                 /* 0, or an operation waiting for the engine */
     uint8_t queue[VICX_DMADESC_SIZE];
+    int idx_written;            /* bits 0-1: IDX A/B written since the last start */
     /* latched at the start of the line */
     int line_on;                /* hires on this line */
     uint8_t line_layer[VICX_LAYER_SETUP_SIZE];
@@ -1225,7 +1226,14 @@ static void kw_done(void)
     if (kw.pending == 64) {
         vicx.port[1].addr &= 0x00ff;
     } else {
-        vicx.port[0].ofs = vicx.port[1].ofs = 0;
+        /* not a byte the CPU wrote while it ran (the 80-column driver sets
+           the next fill's length before a Kawari would have finished) */
+        if (!(kw.idx_written & 1)) {
+            vicx.port[0].ofs = 0;
+        }
+        if (!(kw.idx_written & 2)) {
+            vicx.port[1].ofs = 0;
+        }
     }
     kw.pending = 0;
     vicii.irq_status |= KW_IRQ_DMA;
@@ -1271,6 +1279,7 @@ static void kw_dma(uint8_t op)
     uint32_t bank = (uint32_t)vicii.vbank_phi1 & 0xc000;
     unsigned int i;
 
+    kw.idx_written = 0;
     memset(d, 0, sizeof(d));
     switch (op) {
         case 1:
@@ -1373,6 +1382,13 @@ static void kw_dma(uint8_t op)
         default:
             return;
     }
+    if (vicx.dma_busy && kw.queued && dma_alarm) {
+        /* one waits already: the MiSTer core holds the CPU until that one
+           starts; here (the data has moved already) the running one ends
+           now, which starts the waiting one */
+        alarm_unset(dma_alarm);
+        dma_finish();
+    }
     if (vicx.dma_busy) {
         /* the engine is still on the last one (a Kawari fills 80 bytes in
            3 cycles; the 80-column driver starts the next fill at once):
@@ -1431,8 +1447,8 @@ static void kw_reg_write(uint16_t reg, uint8_t value)
             break;
         case 0x34:
             break;                              /* SPI: nothing */
-        case 0x35: vicx.port[0].ofs = value; break;
-        case 0x36: vicx.port[1].ofs = value; break;
+        case 0x35: vicx.port[0].ofs = value; kw.idx_written |= 1; break;
+        case 0x36: vicx.port[1].ofs = value; kw.idx_written |= 2; break;
         case 0x37: kw.mode1 = value; break;
         case 0x38: kw.mode2 = value; break;
         case 0x39: vicx.port[0].addr = (kw_addr(0) & 0xff00) | value; break;
