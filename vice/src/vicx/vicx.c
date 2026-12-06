@@ -1121,7 +1121,8 @@ static void kw_reset(void)
     kw.overlay[1] = 73;
     kw.overlay[2] = 67;
     kw.overlay[3] = 50;
-    memcpy(&kw.overlay[0x90], "VICX", 4);
+    /* five letters: Kawari's tools take any four-letter variant as rev 3T */
+    memcpy(&kw.overlay[0x90], "VICX2", 5);
 }
 
 /* Kawari's chip model numbers: 0 6567R8, 1 6569R3, 2 6567R56A */
