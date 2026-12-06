@@ -94,6 +94,14 @@ colours unless the remap is on.
   pixels in sprite-background collisions and the undocumented mode 001 are
   not modelled. A Kawari operation waiting behind another is not kept in
   snapshots.
+- Kawari front-end, a third start: a `$D03B` start while one operation
+  already waits ends the running one at once (`kw_dma`: `alarm_unset`,
+  `dma_finish`), so the waiting one runs and the new one waits. The
+  hardware holds the CPU instead until the engine takes the waiting one.
+  Neither loses an operation, but here the running one is completed at
+  once instead of over its normal time. The end of an operation leaves the
+  IDX bytes the CPU wrote while it ran (`kw.idx_written`), as the hardware
+  does.
 
 - The canvas palette is rebuilt once per frame, so a palette change in the
   middle of a frame shows from the next frame. A true per-pixel 24-bit path
