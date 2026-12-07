@@ -94,6 +94,26 @@ static int reu_dma_triggered = 0;
 
 int check_ba_low = 0;
 
+/* Hooks for a machine whose CPU makes more than one cycle in a clock cycle
+   (x64sc: the Ultimate's turbo).  PRE_READ and PRE_WRITE come before every
+   access by the CPU, BA_IGNORED says that this read does not wait for BA,
+   AFTER_STEAL follows the cycles in which the CPU was held. */
+#ifndef MAINCPU_PRE_READ
+#define MAINCPU_PRE_READ(addr)
+#endif
+
+#ifndef MAINCPU_PRE_WRITE
+#define MAINCPU_PRE_WRITE(addr, value)
+#endif
+
+#ifndef MAINCPU_BA_IGNORED
+#define MAINCPU_BA_IGNORED() 0
+#endif
+
+#ifndef MAINCPU_AFTER_STEAL
+#define MAINCPU_AFTER_STEAL()
+#endif
+
 inline static void interrupt_delay(void)
 {
     while (maincpu_clk >= alarm_context_next_pending_clk(maincpu_alarm_context)) {
@@ -193,7 +213,7 @@ static void maincpu_steal_cycles(void)
 
 inline static void check_ba(void)
 {
-    if (maincpu_ba_low_flags) {
+    if (maincpu_ba_low_flags && !MAINCPU_BA_IGNORED()) {
         CLOCK old_maincpu_clk = maincpu_clk;
 
         maincpu_steal_cycles();
@@ -204,6 +224,7 @@ inline static void check_ba(void)
 #endif
 
         stolen_cycles += maincpu_clk - old_maincpu_clk;
+        MAINCPU_AFTER_STEAL();
     }
 }
 
@@ -260,12 +281,14 @@ inline static void memmap_mem_update(unsigned int addr, int write, int dummy)
 
 static void memmap_mem_store(unsigned int addr, unsigned int value)
 {
+    MAINCPU_PRE_WRITE(addr, value);
     memmap_mem_update(addr, 1, 0);
     (*_mem_write_tab_ptr[(addr) >> 8])((uint16_t)(addr), (uint8_t)(value));
 }
 
 static void memmap_mem_store_dummy(unsigned int addr, unsigned int value)
 {
+    MAINCPU_PRE_WRITE(addr, value);
     memmap_mem_update(addr, 1, 1);
     (*_mem_write_tab_ptr_dummy[(addr) >> 8])((uint16_t)(addr), (uint8_t)(value));
 }
@@ -273,6 +296,7 @@ static void memmap_mem_store_dummy(unsigned int addr, unsigned int value)
 /* read byte, check BA and mark as read */
 static uint8_t memmap_mem_read(unsigned int addr)
 {
+    MAINCPU_PRE_READ(addr);
     check_ba();
     memmap_mem_update(addr, 0, 0);
     return (*_mem_read_tab_ptr[(addr) >> 8])((uint16_t)(addr));
@@ -280,6 +304,7 @@ static uint8_t memmap_mem_read(unsigned int addr)
 
 static uint8_t memmap_mem_read_dummy(unsigned int addr)
 {
+    MAINCPU_PRE_READ(addr);
     check_ba();
     memmap_mem_update(addr, 0, 1);
     return (*(_mem_read_tab_ptr_dummy[(addr) >> 8]))((uint16_t)(addr));
@@ -358,12 +383,14 @@ static uint8_t memmap_mem_read_dummy(unsigned int addr)
 
 inline static uint8_t mem_read_check_ba(unsigned int addr)
 {
+    MAINCPU_PRE_READ(addr);
     check_ba();
     return (*_mem_read_tab_ptr[(addr) >> 8])((uint16_t)(addr));
 }
 
 inline static uint8_t mem_read_check_ba_dummy(unsigned int addr)
 {
+    MAINCPU_PRE_READ(addr);
     check_ba();
     return (*(_mem_read_tab_ptr_dummy[(addr) >> 8]))((uint16_t)(addr));
 }
@@ -371,6 +398,7 @@ inline static uint8_t mem_read_check_ba_dummy(unsigned int addr)
 #ifndef STORE
 #define STORE(addr, value) \
     if (reu_dma_triggered == 0) { \
+        MAINCPU_PRE_WRITE(addr, value); \
         (*_mem_write_tab_ptr[(addr) >> 8])((uint16_t)(addr), (uint8_t)(value)); \
         if (addr == 0xff00) { \
             reu_dma(-1); \
@@ -381,6 +409,7 @@ inline static uint8_t mem_read_check_ba_dummy(unsigned int addr)
 
 #ifndef STORE_DUMMY
 #define STORE_DUMMY(addr, value) \
+    MAINCPU_PRE_WRITE(addr, value); \
     (*_mem_write_tab_ptr_dummy[(addr) >> 8])((uint16_t)(addr), (uint8_t)(value)); \
     if (addr == 0xff00) { \
         reu_dma_triggered = reu_dma(-1); \

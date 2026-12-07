@@ -28,9 +28,16 @@
 
 #include <stdio.h>
 
+#include "alarm.h"
 #include "cpmcart.h"
+#include "interrupt.h"
+#include "mainc64cpu.h"
+#include "maincpu.h"
 #include "monitor.h"
+#include "types.h"
+#include "u64turbo.h"
 #include "vicii-cycle.h"
+#include "vicx.h"
 
 /* ------------------------------------------------------------------------- */
 
@@ -44,11 +51,173 @@ CLOCK maincpu_clk_limit = 0L;
 /* Mask: BA low */
 int maincpu_ba_low_flags = 0;
 
-#define CLK_INC()                                  \
+/* One PHI2 cycle: the machine's clock */
+#define CLK_INC_PHI2()                             \
     interrupt_delay();                             \
     maincpu_clk++;                                 \
     maincpu_ba_low_flags &= ~MAINCPU_BA_LOW_VICII; \
     maincpu_ba_low_flags |= vicii_cycle()
+
+/* ------------------------------------------------------------------------- */
+
+/* The Ultimate's turbo (u64turbo.c).  While the engine runs the CPU makes
+   u64turbo_n cycles in a PHI2 cycle.  Only the last of them moves the
+   machine's clock, so the VIC-II, the CIAs, the SID and the drive keep
+   their rates.
+
+   An access is one of three kinds:
+   - fast: the C64's own RAM and ROM, the turbo registers, the VIC-II
+     (not its collision registers), the SID, the colour RAM.  It takes one
+     CPU cycle.
+   - a CIA register other than the interrupt register: fast, but one in a
+     PHI2 cycle.
+   - a bus cycle, for everything else: it takes what is left of the PHI2
+     cycle, or waits for the next one if the cycle is too far on, with the
+     C64's BA rule.
+
+   With badline timing off, BA low does not hold a fast read. */
+
+inline static void interrupt_delay(void);
+
+static int turbo_slot = 0;      /* CPU cycles made in this PHI2 cycle */
+static int turbo_bus = 0;       /* the access of this CPU cycle is a bus cycle */
+static int turbo_fast = 0;      /* the last access was a fast one */
+static CLOCK turbo_cia_clk = 0; /* the PHI2 cycle of the last CIA access, + 1 */
+
+inline static void turbo_phi2(void)
+{
+    turbo_slot = 0;
+    CLK_INC_PHI2();
+}
+
+inline static void turbo_clk_inc(void)
+{
+    interrupt_cpu_status_t *cs = maincpu_int_status;
+
+    if (turbo_bus) {
+        turbo_bus = 0;
+        turbo_phi2();
+        return;
+    }
+    /* near a change on the IEC bus: one CPU cycle per PHI2 cycle */
+    if (++turbo_slot >= ((maincpu_clk < u64turbo_iec_end) ? 1 : u64turbo_n)) {
+        turbo_phi2();
+        return;
+    }
+    /* the interrupt lines reach the CPU at its own rate */
+    if (cs->irq_clk <= maincpu_clk) {
+        cs->irq_delay_cycles++;
+    }
+    if (cs->nmi_clk <= maincpu_clk) {
+        cs->nmi_delay_cycles++;
+    }
+}
+
+/* before an access that is not plainly fast */
+static void turbo_access(unsigned int kind, unsigned int addr, int write, uint8_t value)
+{
+    switch (kind) {
+        case U64TURBO_PAGE_VIC:
+            if (vicx_owns_reg(addr & 0xff)) {
+                break;
+            }
+            if (u64turbo_claims((uint16_t)addr, write)) {
+                turbo_fast = 1;
+                return;
+            }
+            /* fall through */
+        case U64TURBO_PAGE_VICM:
+            if (write || (addr & 0x3e) != 0x1e) {
+                turbo_fast = 1;
+                return;
+            }
+            break;
+        case U64TURBO_PAGE_CIA:
+            if ((addr & 0x0f) == 0x0d) {
+                break;
+            }
+            if (turbo_cia_clk == maincpu_clk + 1) {
+                turbo_phi2();
+            }
+            turbo_cia_clk = maincpu_clk + 1;
+            if (write && (addr & 0xff00) == 0xdd00) {
+                u64turbo_cia2_store((uint16_t)addr, value);
+            }
+            turbo_fast = 1;
+            return;
+        case U64TURBO_PAGE_FF:
+            if (addr != 0xff00) {
+                turbo_fast = 1;
+                return;
+            }
+            break;
+        default:
+            break;
+    }
+
+    /* a bus cycle: this PHI2 cycle if the CPU comes to it in the cycle's
+       first three eighths (the bus takes the address until then), else
+       the next one */
+    turbo_fast = 0;
+    if (turbo_slot * 8 > u64turbo_n * 3) {
+        turbo_phi2();
+    }
+    if (u64turbo_engine) {
+        turbo_bus = 1;
+    }
+}
+
+inline static void turbo_pre_read(unsigned int addr)
+{
+    unsigned int kind = u64turbo_page_read[(addr >> 8) & 0xff];
+
+    if (kind == U64TURBO_PAGE_FAST) {
+        turbo_fast = 1;
+    } else {
+        turbo_access(kind, addr & 0xffff, 0, 0);
+    }
+}
+
+inline static void turbo_pre_write(unsigned int addr, uint8_t value)
+{
+    unsigned int kind = u64turbo_page_write[(addr >> 8) & 0xff];
+
+    if (kind != U64TURBO_PAGE_FAST) {
+        turbo_access(kind, addr & 0xffff, 1, value);
+    }
+}
+
+#define MAINCPU_PRE_READ(addr)       \
+    do {                             \
+        if (u64turbo_engine) {       \
+            turbo_pre_read(addr);    \
+        }                            \
+    } while (0)
+
+#define MAINCPU_PRE_WRITE(addr, value)                 \
+    do {                                               \
+        if (u64turbo_engine) {                         \
+            turbo_pre_write(addr, (uint8_t)(value));   \
+        }                                              \
+    } while (0)
+
+/* the REU's DMA holds every read */
+#define MAINCPU_BA_IGNORED()                                 \
+    (u64turbo_engine && turbo_fast && !u64turbo_bl_on        \
+     && !(maincpu_ba_low_flags & ~MAINCPU_BA_LOW_VICII))
+
+#define MAINCPU_AFTER_STEAL() turbo_slot = 0
+
+#define CLK_INC()                  \
+    do {                           \
+        if (u64turbo_engine) {     \
+            turbo_clk_inc();       \
+        } else {                   \
+            CLK_INC_PHI2();        \
+        }                          \
+    } while (0)
+
+/* ------------------------------------------------------------------------- */
 
 
 /* Skip cycle implementation */
@@ -123,7 +292,7 @@ int maincpu_ba_low_flags = 0;
 #if !defined WORDS_BIGENDIAN && defined ALLOW_UNALIGNED_ACCESS
 #define FETCH_OPCODE(o)                                        \
     do {                                                       \
-        if (((int)reg_pc) < bank_limit) {                      \
+        if (((int)reg_pc) < bank_limit && !u64turbo_engine) {                      \
             check_ba();                                        \
             o = (*((uint32_t *)(bank_base + reg_pc)) & 0xffffff); \
             MEMMAP_UPDATE(reg_pc);                             \
@@ -151,7 +320,7 @@ int maincpu_ba_low_flags = 0;
 #else /* WORDS_BIGENDIAN || !ALLOW_UNALIGNED_ACCESS */
 #define FETCH_OPCODE(o)                                          \
     do {                                                         \
-        if (((int)reg_pc) < bank_limit) {                        \
+        if (((int)reg_pc) < bank_limit && !u64turbo_engine) {                        \
             check_ba();                                          \
             (o).ins = *(bank_base + reg_pc);                     \
             MEMMAP_UPDATE(reg_pc);                               \

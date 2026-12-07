@@ -209,5 +209,7 @@ void vicii_vicx_resize(void);
 /* in viciisc: double size as 1x2 (canvas at 2x) or 2x2 */
 void vicii_set_double_mode(unsigned int xscale);
 int vicx_is_unlocked(void);
+/* a register at $D000 + ofs is VIC-X's or Kawari's now, not the VIC-II's */
+int vicx_owns_reg(unsigned int ofs);
 
 #endif
