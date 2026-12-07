@@ -635,12 +635,66 @@ static DRAW_INLINE void draw_colors_8565(int offs, int i)
     pixel_buffer[i] = render_buffer[i];
 }
 
+/* Colour register writes inside the cycle being drawn, each with the pixel
+   from which it is in force, in the order they were made (x64sc: the
+   Ultimate's turbo CPU writes more than once in a cycle) */
+#define CYCLE_COLORS_MAX 64
+static uint8_t cycle_color_pixel[CYCLE_COLORS_MAX];
+static uint8_t cycle_color_reg[CYCLE_COLORS_MAX];
+static uint8_t cycle_color_value[CYCLE_COLORS_MAX];
+static int cycle_colors = 0;
+
+void vicii_draw_cycle_color_write(int pixel, uint8_t reg, uint8_t value)
+{
+    if (reg >= 0x2f) {
+        return;
+    }
+    if (cycle_colors >= CYCLE_COLORS_MAX) {
+        cregs[reg] = value;
+        return;
+    }
+    cycle_color_pixel[cycle_colors] = (uint8_t)pixel;
+    cycle_color_reg[cycle_colors] = reg;
+    cycle_color_value[cycle_colors] = value;
+    cycle_colors++;
+}
+
+static void cycle_colors_flush(void)
+{
+    int k;
+
+    for (k = 0; k < cycle_colors; k++) {
+        cregs[cycle_color_reg[k]] = cycle_color_value[k];
+    }
+    cycle_colors = 0;
+}
+
+static void draw_colors8_cycle(int offs)
+{
+    int i;
+    int k = 0;
+
+    for (i = 0; i < 8; i++) {
+        while (k < cycle_colors && cycle_color_pixel[k] <= i) {
+            cregs[cycle_color_reg[k]] = cycle_color_value[k];
+            k++;
+        }
+        if (vicii.color_latency) {
+            draw_colors_6569(offs, i);
+        } else {
+            draw_colors_8565(offs, i);
+        }
+    }
+    cycle_colors = 0;
+}
+
 static DRAW_INLINE void draw_colors8(void)
 {
     int offs = vicii.dbuf_offset;
 
     /* guard (could possibly be removed) */
     if (offs > VICII_DRAW_BUFFER_SIZE - 8) {
+        cycle_colors_flush();
         return;
     }
 
@@ -650,7 +704,9 @@ static DRAW_INLINE void draw_colors8(void)
     }
 
     /* render pixels */
-    if (vicii.color_latency) {
+    if (cycle_colors) {
+        draw_colors8_cycle(offs);
+    } else if (vicii.color_latency) {
         draw_colors_6569(offs, 0);
         draw_colors_6569(offs, 1);
         draw_colors_6569(offs, 2);
@@ -762,6 +818,9 @@ int vicii_draw_cycle_snapshot_write(snapshot_module_t *m)
             return -1;
         }
     }
+
+    /* writes of a cycle that is not drawn yet */
+    cycle_colors_flush();
 
     if (0
         || SMW_B(m, sprite_pri_bits) < 0

@@ -162,6 +162,7 @@ libwidgets_a_SOURCES = \
 	settings_plus4digiblaster.c \
 	settings_printer.c \
 	settings_ramcart.c \
+	settings_u64turbo.c \
 	settings_ramlink.c \
 	settings_ramreset.c \
 	settings_retroreplay.c \
@@ -335,6 +336,7 @@ EXTRA_DIST = \
 	settings_plus4digiblaster.h \
 	settings_printer.h \
 	settings_ramcart.h \
+	settings_u64turbo.h \
 	settings_ramlink.h \
 	settings_ramreset.h \
 	settings_retroreplay.h \

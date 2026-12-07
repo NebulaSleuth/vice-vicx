@@ -37,6 +37,7 @@
 #include "cmdline.h"
 #include "maincpu.h"
 #include "resources.h"
+#include "snapshot.h"
 #include "types.h"
 #include "u64turbo.h"
 
@@ -73,6 +74,9 @@ int u64turbo_engine = 0;
 int u64turbo_n = 1;
 int u64turbo_bl_on = 1;
 CLOCK u64turbo_iec_end = 0;
+int u64turbo_io_extra = 0;
+int u64turbo_slot = 0;
+CLOCK u64turbo_cia_clk = 0;
 
 static alarm_t *turbo_alarm = NULL;
 
@@ -105,6 +109,13 @@ static void turbo_apply(void)
     }
 
     u64turbo_n = speed_n[idx];
+    /* An access to a SID, CIA or VIC-II register or to the colour RAM costs
+       0.065 to 0.082 PHI2 cycles at the top speed (measured): four of its
+       CPU cycles.  Taken as a time, so fewer cycles at lower speeds. */
+    u64turbo_io_extra = (u64turbo_n + 8) / 16 - 1;
+    if (u64turbo_io_extra < 0) {
+        u64turbo_io_extra = 0;
+    }
     u64turbo_bl_on = bl_on;
     /* $80 is 1 MHz without the badline stalls: the engine runs for it */
     u64turbo_engine = (u64turbo_n > 1 || !bl_on) ? 1 : 0;
@@ -172,6 +183,8 @@ void u64turbo_reset(void)
     cia2_last[0] = 0;
     cia2_last[1] = 0;
     u64turbo_iec_end = 0;
+    u64turbo_slot = 0;
+    u64turbo_cia_clk = 0;
     hold_end = maincpu_clk + RESET_HOLD;
     turbo_apply();
     if (turbo_alarm != NULL) {
@@ -349,4 +362,121 @@ static const cmdline_option_t cmdline_options[] =
 int u64turbo_cmdline_options_init(void)
 {
     return cmdline_register_options(cmdline_options);
+}
+
+/* ------------------------------------------------------------------------- */
+
+/* U64TURBO snapshot module format:
+
+   type  | name      | description
+   -------------------------------
+   BYTE  | control   | Turbo Control
+   BYTE  | speed     | CPU Speed in MHz
+   BYTE  | badlines  | Badline Timing
+   BYTE  | scpu      | SuperCPU Detect
+   BYTE  | regs_en   | the enable word
+   BYTE  | prefer    | the preferred speed
+   BYTE  | d031      | $D031
+   BYTE  | d030      | $D030 bit 0
+   BYTE  | dd00      | bits 5-3 of the last $DD00 write in turbo
+   BYTE  | dd02      | bits 5-3 of the last $DD02 write in turbo
+   BYTE  | slot      | CPU cycles made in the PHI2 cycle
+   BYTE  | cia       | a CIA register was accessed in the PHI2 cycle
+   CLOCK | hold      | PHI2 cycles left of the hold after a reset
+   CLOCK | iec       | PHI2 cycles left of the IEC window
+ */
+
+static const char snap_module_name[] = "U64TURBO";
+#define SNAP_MAJOR 1
+#define SNAP_MINOR 0
+
+int u64turbo_snapshot_write_module(snapshot_t *s)
+{
+    snapshot_module_t *m;
+    CLOCK hold = (maincpu_clk < hold_end) ? hold_end - maincpu_clk : 0;
+    CLOCK iec = (maincpu_clk < u64turbo_iec_end) ? u64turbo_iec_end - maincpu_clk : 0;
+
+    m = snapshot_module_create(s, snap_module_name, SNAP_MAJOR, SNAP_MINOR);
+    if (m == NULL) {
+        return -1;
+    }
+
+    if (SMW_B(m, (uint8_t)turbo_control) < 0
+        || SMW_B(m, (uint8_t)cpu_speed) < 0
+        || SMW_B(m, (uint8_t)badline_timing) < 0
+        || SMW_B(m, (uint8_t)scpu_detect) < 0
+        || SMW_B(m, (uint8_t)regs_en) < 0
+        || SMW_B(m, (uint8_t)prefer) < 0
+        || SMW_B(m, d031) < 0
+        || SMW_B(m, (uint8_t)d030_b0) < 0
+        || SMW_B(m, cia2_last[0]) < 0
+        || SMW_B(m, cia2_last[1]) < 0
+        || SMW_B(m, (uint8_t)u64turbo_slot) < 0
+        || SMW_B(m, (uint8_t)(u64turbo_cia_clk == maincpu_clk + 1)) < 0
+        || SMW_CLOCK(m, hold) < 0
+        || SMW_CLOCK(m, iec) < 0) {
+        snapshot_module_close(m);
+        return -1;
+    }
+    return snapshot_module_close(m);
+}
+
+int u64turbo_snapshot_read_module(snapshot_t *s)
+{
+    uint8_t major_version, minor_version;
+    snapshot_module_t *m;
+    int en, pref, cia;
+    CLOCK hold, iec;
+
+    m = snapshot_module_open(s, snap_module_name, &major_version, &minor_version);
+    if (m == NULL) {
+        /* a snapshot from before the turbo: the settings stay */
+        return 0;
+    }
+
+    if (snapshot_version_is_bigger(major_version, minor_version, SNAP_MAJOR, SNAP_MINOR)) {
+        snapshot_set_error(SNAPSHOT_MODULE_HIGHER_VERSION);
+        goto fail;
+    }
+
+    if (SMR_B_INT(m, &turbo_control) < 0
+        || SMR_B_INT(m, &cpu_speed) < 0
+        || SMR_B_INT(m, &badline_timing) < 0
+        || SMR_B_INT(m, &scpu_detect) < 0
+        || SMR_B_INT(m, &en) < 0
+        || SMR_B_INT(m, &pref) < 0
+        || SMR_B(m, &d031) < 0
+        || SMR_B_INT(m, &d030_b0) < 0
+        || SMR_B(m, &cia2_last[0]) < 0
+        || SMR_B(m, &cia2_last[1]) < 0
+        || SMR_B_INT(m, &u64turbo_slot) < 0
+        || SMR_B_INT(m, &cia) < 0
+        || SMR_CLOCK(m, &hold) < 0
+        || SMR_CLOCK(m, &iec) < 0) {
+        goto fail;
+    }
+    snapshot_module_close(m);
+
+    regs_en = (unsigned int)en & 7;
+    prefer = (unsigned int)pref & 0x8f;
+    hold_end = maincpu_clk + hold;
+    u64turbo_iec_end = maincpu_clk + iec;
+    u64turbo_cia_clk = cia ? maincpu_clk + 1 : 0;
+
+    turbo_apply();
+    if (u64turbo_slot >= u64turbo_n) {
+        u64turbo_slot = 0;
+    }
+    if (turbo_alarm != NULL) {
+        if (hold) {
+            alarm_set(turbo_alarm, hold_end);
+        } else {
+            alarm_unset(turbo_alarm);
+        }
+    }
+    return 0;
+
+fail:
+    snapshot_module_close(m);
+    return -1;
 }

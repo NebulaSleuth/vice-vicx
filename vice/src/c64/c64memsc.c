@@ -224,7 +224,7 @@ static void mem_u64turbo_pages(void)
             } else if (page <= 0xd3) {
                 cr = cw = U64TURBO_PAGE_VICM;
             } else if (page <= 0xdb) {
-                cr = cw = U64TURBO_PAGE_FAST;
+                cr = cw = U64TURBO_PAGE_IO;
             } else if (page <= 0xdd) {
                 cr = cw = U64TURBO_PAGE_CIA;
             }

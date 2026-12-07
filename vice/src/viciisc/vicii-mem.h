@@ -30,6 +30,11 @@
 
 #include "types.h"
 
+/* Set by a CPU that makes several cycles in a clock cycle (x64sc: the
+   Ultimate's turbo) before a store: 1 + the pixel of the cycle's eight
+   from which a colour register write is in force; 0 for the usual write */
+extern int vicii_color_pixel;
+
 void vicii_store(uint16_t addr, uint8_t value);
 void vicii_poke(uint16_t addr, uint8_t value);
 uint8_t vicii_read(uint16_t addr);
