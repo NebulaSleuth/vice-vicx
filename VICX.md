@@ -54,6 +54,63 @@ DMA and blitter run on the VIC-X engine. It is never unlocked together with
 VIC-X. Kawari's own tests, 80-column driver and demos run through
 `tests/run-kawari.py` in the VIC-X repository.
 
+## The Ultimate's turbo and REU preload
+
+x64sc also has the turbo of the Ultimate 64 / C64 Ultimate and its "REU
+Preload", with or without VIC-X. The behaviour is the one measured on a C64
+Ultimate (TRX64-Ultimate `docs/specs/T29-turbo.md`, section 12).
+
+| Option | Resource | The Ultimate's menu |
+|--------|----------|---------------------|
+| `-u64turbo <0-3>` | `U64TurboControl` | Turbo Control: off, manual, U64 turbo registers, TurboEnable bit |
+| `-u64speed <MHz>` | `U64CPUSpeed` | CPU Speed: 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48, 64 |
+| `-u64badlines`, `+u64badlines` | `U64BadlineTiming` | Badline Timing on (default), off |
+| `-u64scpu`, `+u64scpu` | `U64SCPUDetect` | SuperCPU Detect (D0BC) on, off (default) |
+| `-reupreload <file>` | `REUPreload` | REU Preload Image: a file of any length, loaded when the REU is installed and at power-on, not written back |
+| `-reupreloadoffset <KiB>` | `REUPreloadOffset` | REU Preload Offset |
+
+In the GTK3 build the turbo settings are under Machine, "Ultimate turbo".
+
+- **Registers:** `$D031` (speed index, bit 7 = no badline stalls), `$D030`
+  bit 0 (TurboEnable), `$D07A`/`$D07B` (SuperCPU normal/turbo) and `$D0BC`
+  (SuperCPU detection), with their mirrors in `$D0xx`. Each is there only
+  in the modes that enable it. While Kawari is unlocked, `$D030`-`$D03F`
+  are Kawari's.
+- **Reset:** the registers clear and the machine runs at 1 MHz for 2^22
+  PHI2 cycles (4.26 s PAL), whatever is set.
+- **Speed:** the CPU makes N cycles in a PHI2 cycle (47 and 63 for the
+  menu's 48 and 64 MHz). PHI2, the VIC-II, the CIAs, the SID and the drive
+  keep their rates. A change is in force from the next PHI2 edge.
+- **One CPU cycle:** RAM, ROM, `$00/$01`, the turbo registers, VIC-II
+  writes, reads of `$D011`/`$D012`. A write to a VIC-II colour register is
+  in force from the pixel in which its CPU cycle ends, so a program can
+  change a colour several times in eight pixels.
+- **No bus cycle, a few CPU cycles:** the other VIC-II reads, the SID, the
+  colour RAM and the CIAs cost four CPU cycles at the top speed (0.065 PHI2
+  cycles, measured), fewer below. A CIA takes one access per PHI2 cycle.
+- **A bus cycle:** I/O 1 and 2 (REU and UCI registers), cartridge ROM,
+  the CIAs' interrupt registers, `$D01E`/`$D01F`, a write to `$FF00`,
+  VIC-X's and Kawari's registers and the XRAM windows. It takes the rest
+  of the PHI2 cycle if the CPU comes to it in the cycle's first three
+  eighths, else the next cycle, and waits for BA.
+- **Badline timing off:** BA low does not hold the CPU's fast reads.
+  `$D031 = $80` is 1 MHz without the stalls.
+- **REU DMA:** the REU owns the bus, one byte per PHI2 cycle.
+- **Disk:** after a change of ATN, CLK or DATA out at `$DD00` the CPU gets
+  one cycle per PHI2 cycle for 100 cycles, so the KERNAL's serial code
+  works with true drive emulation at every speed.
+
+Not as on the board:
+
+- The cost of a chip register access is measured at the top speed only;
+  the lower speeds scale it as a time.
+- The XRAM windows work in turbo, as bus cycles. On the TRX64U port today
+  an access to a window in turbo goes to the C64's RAM under it.
+- The IEC slow-down is this model's own; the board's mechanism is known
+  only by its result (`LOAD` works at every speed).
+- The CIA ports' reads do not wait for PHI2's rising edge.
+- The monitor counts PHI2 cycles; it does not show the CPU's cycles.
+
 ## Where the code is
 
 | File | Change |
@@ -71,6 +128,12 @@ VIC-X. Kawari's own tests, 80-column driver and demos run through
 | `src/viciisc/vicii.c` (`vicii_raster_draw_handler`) | mixes the layers into the finished line before it is drawn |
 | `src/viciisc/vicii-resources.c`, `vicii-cmdline-options.c` | register the resource and options |
 | `src/video/video-color.c`, `src/video.h` | `video_color_set_palette_override()`: show exact RGB values (16 or 256 entries) instead of the configured palette; chroma is scaled down where the CRT renderer would overflow |
+| `src/c64/u64turbo.c`, `u64turbo.h` | the Ultimate's turbo: settings, registers, the speed in force, snapshot module `U64TURBO` |
+| `src/c64/c64cpusc.c`, `src/mainc64cpu.c` | the turbo CPU: N cycles in a PHI2 cycle, fast accesses and bus cycles, BA with badline timing off (hooks before every CPU access) |
+| `src/c64/c64memsc.c` (`mem_u64turbo_pages`) | how the turbo CPU reaches each page in the current memory configuration |
+| `src/viciisc/vicii-mem.c`, `vicii-draw-cycle.c` | colour register writes with a pixel position inside the cycle |
+| `src/c64/cart/reu.c` (`reu_preload`) | REU Preload with an offset |
+| `src/arch/gtk3/widgets/settings_u64turbo.c` | the settings page |
 | build files | `src/vicx/Makefile.am`, `configure.ac`, `src/Makefile.am` (linked into x64sc, xscpu64, x64) |
 
 ## Colour path

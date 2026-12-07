@@ -267,9 +267,15 @@ inline static void collision_store(const uint16_t addr, const uint8_t value)
     VICII_DEBUG_REGISTER(("(collision register, Read Only)"));
 }
 
+int vicii_color_pixel = 0;
+
 inline static void color_reg_store(uint16_t addr, uint8_t value)
 {
     vicii.regs[addr] = value;
+    if (vicii_color_pixel) {
+        vicii_draw_cycle_color_write(vicii_color_pixel - 1, (uint8_t)addr, value);
+        return;
+    }
     vicii.last_color_reg = (uint8_t)(addr);
     vicii.last_color_value = value;
 }

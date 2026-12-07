@@ -304,6 +304,12 @@ static int reu_size_kb = 0;
 /*! \brief Filename of the REU image.  */
 static char *reu_filename = NULL;
 
+/*! \brief File loaded into the REU's memory at power-on (the Ultimate's "REU Preload") */
+static char *reu_preload_name = NULL;
+
+/*! \brief Where the preloaded file goes, in KiB from the start of the REU */
+static int reu_preload_offset_kb = 0;
+
 /* VIC-X: XRAM is the REU's memory.  Returns NULL while no REU is enabled. */
 uint8_t *reu_get_ram(unsigned int *size)
 {
@@ -489,6 +495,49 @@ static int set_reu_filename(const char *name, void *param)
     return 0;
 }
 
+/* The Ultimate's "REU Preload": a file of any length goes into the REU's
+   memory at an offset, when the unit is installed and at power-on.  It is
+   not written back. */
+static void reu_preload(void)
+{
+    FILE *fd;
+    size_t offset = (size_t)reu_preload_offset_kb << 10;
+    size_t n;
+
+    if (reu_ram == NULL || util_check_null_string(reu_preload_name)) {
+        return;
+    }
+    if (offset >= reu_size) {
+        log_error(reu_log, "Preload offset %dKiB is outside the %uKiB unit.",
+                  reu_preload_offset_kb, reu_size >> 10);
+        return;
+    }
+    fd = fopen(reu_preload_name, MODE_READ);
+    if (fd == NULL) {
+        log_error(reu_log, "Reading preload file %s failed.", reu_preload_name);
+        return;
+    }
+    n = fread(reu_ram + offset, 1, reu_size - offset, fd);
+    fclose(fd);
+    log_message(reu_log, "Preloaded %u bytes of %s at offset $%06x.",
+                (unsigned int)n, reu_preload_name, (unsigned int)offset);
+}
+
+static int set_reu_preload_name(const char *name, void *param)
+{
+    util_string_set(&reu_preload_name, name);
+    return 0;
+}
+
+static int set_reu_preload_offset(int val, void *param)
+{
+    if (val < 0 || val >= 16384) {
+        return -1;
+    }
+    reu_preload_offset_kb = val;
+    return 0;
+}
+
 static int set_reu_image_write(int val, void *param)
 {
     reu_write_image = val ? 1 : 0;
@@ -500,6 +549,8 @@ static int set_reu_image_write(int val, void *param)
 static const resource_string_t resources_string[] = {
     { "REUfilename", "", RES_EVENT_NO, NULL,
       &reu_filename, set_reu_filename, NULL },
+    { "REUPreload", "", RES_EVENT_NO, NULL,
+      &reu_preload_name, set_reu_preload_name, NULL },
     RESOURCE_STRING_LIST_END
 };
 
@@ -507,6 +558,8 @@ static const resource_string_t resources_string[] = {
 static const resource_int_t resources_int[] = {
     { "REUImageWrite", 0, RES_EVENT_NO, NULL,
       &reu_write_image, set_reu_image_write, NULL },
+    { "REUPreloadOffset", 0, RES_EVENT_NO, NULL,
+      &reu_preload_offset_kb, set_reu_preload_offset, NULL },
     { "REUsize", 512, RES_EVENT_NO, NULL,
       &reu_size_kb, set_reu_size, NULL },
     /* keeping "enable" resource last prevents unnecessary (re)init when loading config file */
@@ -536,6 +589,8 @@ void reu_resources_shutdown(void)
 {
     lib_free(reu_filename);
     reu_filename = NULL;
+    lib_free(reu_preload_name);
+    reu_preload_name = NULL;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -554,6 +609,12 @@ static const cmdline_option_t cmdline_options[] =
     { "-reuimage", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
       NULL, NULL, "REUfilename", NULL,
       "<Name>", "Specify name of REU image" },
+    { "-reupreload", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
+      NULL, NULL, "REUPreload", NULL,
+      "<Name>", "Load this file into the REU's memory at power-on (any length, not written back)" },
+    { "-reupreloadoffset", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
+      NULL, NULL, "REUPreloadOffset", NULL,
+      "<offset in KiB>", "Where in the REU's memory the preloaded file goes" },
     { "-reuimagerw", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
       NULL, NULL, "REUImageWrite", (resource_value_t)1,
       NULL, "Allow writing to REU image" },
@@ -680,9 +741,11 @@ void reu_powerup(void)
     DEBUG_LOG(DEBUG_LEVEL_REGISTER, (reu_log, "reu_powerup"));
     if ((reu_filename != NULL) && (*reu_filename != 0)) {
         /* do not init ram if a file is used for ram content (like battery backup) */
+        reu_preload();
         return;
     }
     reu_init_ram();
+    reu_preload();
 }
 
 static int reu_activate(void)
@@ -717,6 +780,7 @@ static int reu_activate(void)
         log_message(reu_log, "Reading REU image %s.", reu_filename);
     }
 
+    reu_preload();
     reu_reset();
     return 0;
 }

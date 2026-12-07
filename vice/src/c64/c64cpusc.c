@@ -37,6 +37,7 @@
 #include "types.h"
 #include "u64turbo.h"
 #include "vicii-cycle.h"
+#include "vicii-mem.h"
 #include "vicx.h"
 
 /* ------------------------------------------------------------------------- */
@@ -65,12 +66,16 @@ int maincpu_ba_low_flags = 0;
    machine's clock, so the VIC-II, the CIAs, the SID and the drive keep
    their rates.
 
-   An access is one of three kinds:
-   - fast: the C64's own RAM and ROM, the turbo registers, the VIC-II
-     (not its collision registers), the SID, the colour RAM.  It takes one
-     CPU cycle.
-   - a CIA register other than the interrupt register: fast, but one in a
-     PHI2 cycle.
+   An access is one of these kinds:
+   - fast: the C64's own RAM and ROM, the turbo registers, a write to the
+     VIC-II, a read of $D011 or $D012.  It takes one CPU cycle.  A write
+     to a VIC-II colour register is in force from the pixel in which its
+     CPU cycle ends.
+   - a chip register: the other VIC-II reads (not the collision
+     registers), the SID, the colour RAM.  No bus cycle, but a few CPU
+     cycles more (u64turbo_io_extra).
+   - a CIA register other than the interrupt register: as a chip register,
+     but one in a PHI2 cycle.
    - a bus cycle, for everything else: it takes what is left of the PHI2
      cycle, or waits for the next one if the cycle is too far on, with the
      C64's BA rule.
@@ -79,29 +84,39 @@ int maincpu_ba_low_flags = 0;
 
 inline static void interrupt_delay(void);
 
-static int turbo_slot = 0;      /* CPU cycles made in this PHI2 cycle */
 static int turbo_bus = 0;       /* the access of this CPU cycle is a bus cycle */
 static int turbo_fast = 0;      /* the last access was a fast one */
-static CLOCK turbo_cia_clk = 0; /* the PHI2 cycle of the last CIA access, + 1 */
 
 inline static void turbo_phi2(void)
 {
-    turbo_slot = 0;
+    u64turbo_slot = 0;
     CLK_INC_PHI2();
+}
+
+/* CPU cycles in this PHI2 cycle: one near a change on the IEC bus */
+inline static int turbo_n(void)
+{
+    return (maincpu_clk < u64turbo_iec_end) ? 1 : u64turbo_n;
 }
 
 inline static void turbo_clk_inc(void)
 {
     interrupt_cpu_status_t *cs = maincpu_int_status;
 
+    vicii_color_pixel = 0;
     if (turbo_bus) {
         turbo_bus = 0;
         turbo_phi2();
         return;
     }
-    /* near a change on the IEC bus: one CPU cycle per PHI2 cycle */
-    if (++turbo_slot >= ((maincpu_clk < u64turbo_iec_end) ? 1 : u64turbo_n)) {
+    if (++u64turbo_slot >= turbo_n()) {
+        /* a chip register's extra cycles may run past the PHI2 edge */
+        int over = u64turbo_slot - turbo_n();
+
         turbo_phi2();
+        if (over > 0 && over <= u64turbo_io_extra) {
+            u64turbo_slot = over;
+        }
         return;
     }
     /* the interrupt lines reach the CPU at its own rate */
@@ -127,19 +142,37 @@ static void turbo_access(unsigned int kind, unsigned int addr, int write, uint8_
             }
             /* fall through */
         case U64TURBO_PAGE_VICM:
-            if (write || (addr & 0x3e) != 0x1e) {
+            if (write) {
+                /* the pixel of the PHI2 cycle's eight in which this CPU
+                   cycle ends; the last cycle's write is the 1 MHz write,
+                   in force from the next PHI2 cycle */
+                unsigned int pixel = (unsigned int)(u64turbo_slot + 1) * 8 / (unsigned int)turbo_n();
+
+                vicii_color_pixel = (pixel < 8) ? (int)pixel + 1 : 0;
                 turbo_fast = 1;
                 return;
             }
-            break;
+            if ((addr & 0x3e) == 0x1e) {
+                break;
+            }
+            if ((addr & 0x3f) != 0x11 && (addr & 0x3f) != 0x12) {
+                u64turbo_slot += u64turbo_io_extra;
+            }
+            turbo_fast = 1;
+            return;
+        case U64TURBO_PAGE_IO:
+            u64turbo_slot += u64turbo_io_extra;
+            turbo_fast = 1;
+            return;
         case U64TURBO_PAGE_CIA:
             if ((addr & 0x0f) == 0x0d) {
                 break;
             }
-            if (turbo_cia_clk == maincpu_clk + 1) {
+            if (u64turbo_cia_clk == maincpu_clk + 1) {
                 turbo_phi2();
             }
-            turbo_cia_clk = maincpu_clk + 1;
+            u64turbo_cia_clk = maincpu_clk + 1;
+            u64turbo_slot += u64turbo_io_extra;
             if (write && (addr & 0xff00) == 0xdd00) {
                 u64turbo_cia2_store((uint16_t)addr, value);
             }
@@ -159,7 +192,7 @@ static void turbo_access(unsigned int kind, unsigned int addr, int write, uint8_
        first three eighths (the bus takes the address until then), else
        the next one */
     turbo_fast = 0;
-    if (turbo_slot * 8 > u64turbo_n * 3) {
+    if (u64turbo_slot * 8 > u64turbo_n * 3) {
         turbo_phi2();
     }
     if (u64turbo_engine) {
@@ -206,7 +239,7 @@ inline static void turbo_pre_write(unsigned int addr, uint8_t value)
     (u64turbo_engine && turbo_fast && !u64turbo_bl_on        \
      && !(maincpu_ba_low_flags & ~MAINCPU_BA_LOW_VICII))
 
-#define MAINCPU_AFTER_STEAL() turbo_slot = 0
+#define MAINCPU_AFTER_STEAL() u64turbo_slot = 0
 
 #define CLK_INC()                  \
     do {                           \

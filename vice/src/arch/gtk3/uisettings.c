@@ -129,6 +129,7 @@
 #include "settings_plus4digiblaster.h"
 #include "settings_printer.h"
 #include "settings_ramcart.h"
+#include "settings_u64turbo.h"
 #include "settings_ramlink.h"
 #include "settings_ramreset.h"
 #include "settings_retroreplay.h"
@@ -911,6 +912,9 @@ static ui_settings_tree_node_t machine_nodes_c64[] = {
     { "RAM",
       "ram",
       settings_ramreset_widget_create, NULL },
+    { "Ultimate turbo",
+      "u64-turbo",
+      settings_u64turbo_widget_create, NULL },
     { "Memory Expansion Hacks",
       "mem-hacks",
       settings_c64_memhacks_widget_create, NULL },
