@@ -44,6 +44,7 @@
 #include "c64memlimit.h"
 #include "c64memrom.h"
 #include "vicx.h"
+#include "u64turbo.h"
 #include "c64model.h"
 #include "c64pla.h"
 #include "c64ui.h"
@@ -200,11 +201,53 @@ static void mem_vicx_update(void)
 /* called by mem_pla_config_changed(), mem_toggle_watchpoints() */
 static void mem_update_tab_ptrs_stock(int flag);
 
+/* How the Ultimate's turbo CPU reaches each page in this configuration:
+   the C64's own RAM and ROM, the SID and the colour RAM without a bus
+   cycle; cartridges, I/O 1 and 2 and VIC-X's windows with one. */
+static void mem_u64turbo_pages(void)
+{
+    unsigned int page;
+    int io = (mem_read_tab[mem_config][0xd0] == c64io_d000_read);
+    int windows = vicx_windows_active();
+
+    for (page = 0; page < 0x100; page++) {
+        read_func_ptr_t r = mem_read_tab[mem_config][page];
+        store_func_ptr_t w = mem_write_tab[mem_config][page];
+        uint8_t cr = U64TURBO_PAGE_BUS;
+        uint8_t cw = U64TURBO_PAGE_BUS;
+
+        if (windows && vicx_window_for_page(page) >= 0) {
+            /* a window: a bus cycle */
+        } else if (io && page >= 0xd0 && page <= 0xdf) {
+            if (page == 0xd0) {
+                cr = cw = U64TURBO_PAGE_VIC;
+            } else if (page <= 0xd3) {
+                cr = cw = U64TURBO_PAGE_VICM;
+            } else if (page <= 0xdb) {
+                cr = cw = U64TURBO_PAGE_FAST;
+            } else if (page <= 0xdd) {
+                cr = cw = U64TURBO_PAGE_CIA;
+            }
+        } else {
+            if (page == 0 || r == ram_read || r == chargen_read
+                || r == c64memrom_basic64_read || r == c64memrom_kernal64_read) {
+                cr = U64TURBO_PAGE_FAST;
+            }
+            if (page == 0 || w == ram_store || w == ram_hi_store) {
+                cw = (page == 0xff) ? U64TURBO_PAGE_FF : U64TURBO_PAGE_FAST;
+            }
+        }
+        u64turbo_page_read[page] = cr;
+        u64turbo_page_write[page] = cw;
+    }
+}
+
 static void mem_update_tab_ptrs(int flag)
 {
     mem_update_tab_ptrs_stock(flag);
     vicx_overlay(&_mem_read_tab_ptr, &_mem_write_tab_ptr, 0);
     vicx_overlay(&_mem_read_tab_ptr_dummy, &_mem_write_tab_ptr_dummy, 1);
+    mem_u64turbo_pages();
 }
 
 static void mem_update_tab_ptrs_stock(int flag)

@@ -170,5 +170,7 @@ int vicx_snapshot_read_module(struct snapshot_s *s);
 /* Monitor/test helpers */
 int vicx_is_enabled(void);
 int vicx_is_unlocked(void);
+/* a register at $D000 + ofs is VIC-X's or Kawari's now, not the VIC-II's */
+int vicx_owns_reg(unsigned int ofs);
 
 #endif

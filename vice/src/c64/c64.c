@@ -126,6 +126,7 @@
 #include "traps.h"
 #include "trapthem_snespad.h"
 #include "types.h"
+#include "u64turbo.h"
 #include "userport.h"
 #include "userport_4bit_sampler.h"
 #include "userport_8bss.h"
@@ -261,6 +262,38 @@ static int cia2_dump(void)
 /* The following I/O range is only used when +60K or +256K memory hacks are not active.
    The +60K or +256K memory hacks unregister this range and use their own replacement.
  */
+/* $D0xx: the Ultimate's turbo registers, then VIC-X and the VIC-II.  While
+   Kawari is unlocked its $D02F-$D03F come first, as VIC-X's own registers do. */
+static int u64_d000_turbo(uint16_t addr, int write)
+{
+    return u64turbo_claims(addr, write) && !vicx_owns_reg(addr & 0xff);
+}
+
+static void u64_d000_store(uint16_t addr, uint8_t value)
+{
+    if (u64_d000_turbo(addr, 1)) {
+        u64turbo_store(addr, value);
+        return;
+    }
+    vicx_d000_store(addr, value);
+}
+
+static uint8_t u64_d000_read(uint16_t addr)
+{
+    if (u64_d000_turbo(addr, 0)) {
+        return u64turbo_read(addr);
+    }
+    return vicx_d000_read(addr);
+}
+
+static uint8_t u64_d000_peek(uint16_t addr)
+{
+    if (u64_d000_turbo(addr, 0)) {
+        return u64turbo_read(addr);
+    }
+    return vicx_d000_peek(addr);
+}
+
 static io_source_t vicii_d000_device = {
     "VIC-II",              /* name of the chip */
     IO_DETACH_NEVER,       /* chip is never involved in collisions, so no detach */
@@ -270,10 +303,10 @@ static io_source_t vicii_d000_device = {
                               $d040-$d06f when unlocked and otherwise
                               hands the access to the VIC-II (masked to $3f) */
     1,                     /* read is always valid */
-    vicx_d000_store,       /* store function */
+    u64_d000_store,        /* store function */
     NULL,                  /* NO poke function */
-    vicx_d000_read,        /* read function */
-    vicx_d000_peek,        /* peek function */
+    u64_d000_read,         /* read function */
+    u64_d000_peek,         /* peek function */
     vicx_dump,             /* chip state information dump function */
     IO_CART_ID_NONE,       /* not a cartridge */
     IO_PRIO_HIGH,          /* high priority, chip and mirrors never involved in collisions */
@@ -816,6 +849,10 @@ int machine_resources_init(void)
         init_resource_fail("c64 glue");
         return -1;
     }
+    if (u64turbo_resources_init() < 0) {
+        init_resource_fail("u64 turbo");
+        return -1;
+    }
     if (cartio_resources_init() < 0) {
         init_resource_fail("cartio");
         return -1;
@@ -984,6 +1021,10 @@ int machine_cmdline_options_init(void)
         init_cmdline_options_fail("c64 glue");
         return -1;
     }
+    if (u64turbo_cmdline_options_init() < 0) {
+        init_cmdline_options_fail("u64 turbo");
+        return -1;
+    }
     if (cartio_cmdline_options_init() < 0) {
         init_cmdline_options_fail("cartio");
         return -1;
@@ -1146,6 +1187,9 @@ int machine_specific_init(void)
     /* Initialize glue logic.  */
     c64_glue_init();
 
+    /* Initialize the Ultimate's turbo.  */
+    u64turbo_init();
+
     /* Initialize the +60K.  */
     plus60k_init();
 
@@ -1216,6 +1260,8 @@ void machine_specific_reset(void)
     c64_256k_reset();
 
     sampler_reset();
+
+    u64turbo_reset();
 
     reset_poweron = 0;
 }
