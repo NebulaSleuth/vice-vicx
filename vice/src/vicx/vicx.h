@@ -72,6 +72,7 @@ struct snapshot_s;
 #define VICX_DMA_MIRROR         0x40    /* optional (CAP_BLIT bit 3) */
 #define VICX_DMA_BACKWARD       0x80
 #define VICX_DMA_CMD_LIST       0x04    /* DMA_CMD: run a list (CAP_BLIT bit 4) */
+#define VICX_DMA_CMD_PROTECT    0x08    /* with LIST: the list writes space 1 only (CAP_BLIT bit 7) */
 
 /* CAP_BLIT ($D05B): the optional blitter operations this model has */
 #define VICX_CAP_BLIT_EXPAND    0x01
@@ -80,7 +81,8 @@ struct snapshot_s;
 #define VICX_CAP_BLIT_DIRECTION 0x08
 #define VICX_CAP_BLIT_LIST      0x10
 #define VICX_CAP_BLIT_FRACTION  0x40    /* scaled copy start fractions (+28 Y, +29 X) */
-#define VICX_CAP_BLIT           (VICX_CAP_BLIT_EXPAND | VICX_CAP_BLIT_REMAP | VICX_CAP_BLIT_SCALED | VICX_CAP_BLIT_DIRECTION | VICX_CAP_BLIT_LIST | VICX_CAP_BLIT_FRACTION)
+#define VICX_CAP_BLIT_FAULT     0x80    /* the DMA fault bit (IRQ_STAT bit 3) and protected lists */
+#define VICX_CAP_BLIT           (VICX_CAP_BLIT_EXPAND | VICX_CAP_BLIT_REMAP | VICX_CAP_BLIT_SCALED | VICX_CAP_BLIT_DIRECTION | VICX_CAP_BLIT_LIST | VICX_CAP_BLIT_FRACTION | VICX_CAP_BLIT_FAULT)
 #define VICX_DMA_BYTES_PER_CYCLE 8      /* background speed, about 8 MB/s */
 
 /* CPU windows */
@@ -100,6 +102,7 @@ struct snapshot_s;
 #define VICX_IRQ_SPRCOL         0x01
 #define VICX_IRQ_DMA            0x02
 #define VICX_IRQ_FRAME          0x04
+#define VICX_IRQ_FAULT          0x08    /* DMA fault (CAP_BLIT bit 7) */
 #define VICX_LAYER_SETUP_SIZE   32
 #define VICX_LMODE_MASK         0x03
 #define VICX_LMODE_TILE4        0x00
