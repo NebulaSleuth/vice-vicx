@@ -263,7 +263,7 @@ static int cia2_dump(void)
    The +60K or +256K memory hacks unregister this range and use their own replacement.
  */
 /* $D0xx: the Ultimate's turbo registers, then VIC-X and the VIC-II.  While
-   Kawari is unlocked its $D02F-$D03F come first, as VIC-X's own registers do. */
+   VIC-X is unlocked its own registers come first. */
 static int u64_d000_turbo(uint16_t addr, int write)
 {
     return u64turbo_claims(addr, write) && !vicx_owns_reg(addr & 0xff);
