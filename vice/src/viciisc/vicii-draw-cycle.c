@@ -644,12 +644,17 @@ static uint8_t cycle_color_reg[CYCLE_COLORS_MAX];
 static uint8_t cycle_color_value[CYCLE_COLORS_MAX];
 static int cycle_colors = 0;
 
+static void cycle_colors_flush(void);
+
 void vicii_draw_cycle_color_write(int pixel, uint8_t reg, uint8_t value)
 {
     if (reg >= 0x2f) {
         return;
     }
     if (cycle_colors >= CYCLE_COLORS_MAX) {
+        /* no room: the queued writes first, so none of them comes after
+           this one */
+        cycle_colors_flush();
         cregs[reg] = value;
         return;
     }
@@ -776,6 +781,7 @@ void vicii_draw_cycle_init(void)
     }
     vicii.last_color_reg = 0xff;
     last_color_reg = 0xff;
+    cycle_colors = 0;
 
     cycle_flags_pipe = 0;
 }
@@ -792,6 +798,8 @@ void vicii_draw_cycle_init(void)
 int vicii_draw_cycle_snapshot_write(snapshot_module_t *m)
 {
     int i;
+    uint8_t cregs_snap[0x2f];
+    uint8_t snap_last_reg = last_color_reg;
 
     if (0
         || SMW_B(m, gbuf_pipe0_reg) < 0
@@ -819,8 +827,21 @@ int vicii_draw_cycle_snapshot_write(snapshot_module_t *m)
         }
     }
 
-    /* writes of a cycle that is not drawn yet */
-    cycle_colors_flush();
+    /* Writes of a cycle that is not drawn yet go into the snapshot's copy
+       of the registers, in force from the cycle's first pixel.  The write
+       latched from the cycle before is older than they are, so it goes in
+       first and is not kept as latched.  The machine that goes on keeps
+       them all with their pixels. */
+    memcpy(cregs_snap, cregs, sizeof cregs_snap);
+    if (cycle_colors) {
+        if (last_color_reg < sizeof cregs_snap) {
+            cregs_snap[last_color_reg] = last_color_value;
+            snap_last_reg = 0xff;
+        }
+        for (i = 0; i < cycle_colors; i++) {
+            cregs_snap[cycle_color_reg[i]] = cycle_color_value[i];
+        }
+    }
 
     if (0
         || SMW_B(m, sprite_pri_bits) < 0
@@ -846,8 +867,8 @@ int vicii_draw_cycle_snapshot_write(snapshot_module_t *m)
         || SMW_BA(m, render_buffer, 8) < 0
         || SMW_BA(m, pri_buffer, 8) < 0
         || SMW_BA(m, pixel_buffer, 8) < 0
-        || SMW_BA(m, cregs, 0x2f) < 0
-        || SMW_B(m, last_color_reg) < 0
+        || SMW_BA(m, cregs_snap, 0x2f) < 0
+        || SMW_B(m, snap_last_reg) < 0
         || SMW_B(m, last_color_value) < 0
         || SMW_DW(m, (uint32_t)cycle_flags_pipe) < 0) {
         return -1;
@@ -859,6 +880,10 @@ int vicii_draw_cycle_snapshot_write(snapshot_module_t *m)
 int vicii_draw_cycle_snapshot_read(snapshot_module_t *m)
 {
     int i;
+
+    /* the snapshot's registers hold its cycle's writes (above); what this
+       machine had queued is not the snapshot's */
+    cycle_colors = 0;
 
     if (0
         || SMR_B(m, &gbuf_pipe0_reg) < 0
