@@ -53,6 +53,7 @@
 #include "vice-event.h"
 #include "vicii.h"
 #include "vicx.h"
+#include "u64turbo.h"
 
 #include "c64-snapshot.h"
 
@@ -83,6 +84,7 @@ int c64_snapshot_write(const char *name, int save_roms, int save_disks, int even
         || fsdrive_snapshot_write_module(s) < 0
         || vicii_snapshot_write_module(s) < 0
         || vicx_snapshot_write_module(s) < 0
+        || u64turbo_snapshot_write_module(s) < 0
         || c64_glue_snapshot_write_module(s) < 0
         || event_snapshot_write_module(s, event_mode) < 0
         || memhacks_snapshot_write_modules(s) < 0
@@ -129,6 +131,7 @@ int c64_snapshot_read(const char *name, int event_mode)
         || fsdrive_snapshot_read_module(s) < 0
         || vicii_snapshot_read_module(s) < 0
         || vicx_snapshot_read_module(s) < 0
+        || u64turbo_snapshot_read_module(s) < 0
         || c64_glue_snapshot_read_module(s) < 0
         || event_snapshot_read_module(s, event_mode) < 0
         || memhacks_snapshot_read_modules(s) < 0

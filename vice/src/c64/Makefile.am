@@ -99,6 +99,8 @@ libc64_a_SOURCES = \
 	c64-snapshot.h \
 	c64.c \
 	c64.h \
+	u64turbo.c \
+	u64turbo.h \
 	c64_256k.c \
 	c64_256k.h \
 	c64bus.c \
@@ -162,6 +164,8 @@ libc64sc_a_SOURCES = \
 	c64-snapshot.h \
 	c64.c \
 	c64.h \
+	u64turbo.c \
+	u64turbo.h \
 	c64_256k.c \
 	c64_256k.h \
 	c64bus.c \

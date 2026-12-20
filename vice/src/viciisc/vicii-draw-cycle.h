@@ -32,6 +32,9 @@ void vicii_draw_cycle_init(void);
 
 void vicii_monitor_colreg_store(int reg, int value);
 
+/* a colour register write inside the current cycle, in force from `pixel' (0-7) */
+void vicii_draw_cycle_color_write(int pixel, uint8_t reg, uint8_t value);
+
 struct snapshot_module_s;
 
 int vicii_draw_cycle_snapshot_write(struct snapshot_module_s *m);

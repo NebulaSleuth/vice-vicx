@@ -39,6 +39,8 @@ J=-j"$(nproc)"
 # "make x64sc.exe" alone.  Rebuild them explicitly; add a directory here when
 # VIC-X work touches code in it.
 LIBDIRS="lib vicx viciisc video c64 c64/cart"
+# the GTK3 UI's own libraries (settings pages)
+[ "$UI" = gtk ] && LIBDIRS="$LIBDIRS arch/gtk3"
 for d in $LIBDIRS; do
     make $J -C "src/$d"
 done

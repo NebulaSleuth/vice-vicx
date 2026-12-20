@@ -1537,6 +1537,14 @@ int vicx_is_unlocked(void)
     return vicx_enabled && vicx.unlocked;
 }
 
+int vicx_owns_reg(unsigned int ofs)
+{
+    if (!vicx_enabled) {
+        return 0;
+    }
+    return vicx.unlocked && ofs >= VICX_FIRST_REG && ofs <= VICX_LAST_REG;
+}
+
 /* ------------------------------------------------------------------------- */
 /* resources and command line */
 
