@@ -37,6 +37,54 @@ argument after changing a `Makefile.am`. Only x64sc is built. `makeinfo`
 to the VIC-II. Enabled, VIC-X still starts locked and only answers at
 `$D040-$D06F` after the unlock sequence.
 
+`-vicxbasic <file>` (resource `VICXBasicImage`) installs VIC-X BASIC from
+its host image, `basic/build/vxbasic.bin` in the VIC-X repository, after
+every machine reset (not after `SYS 64738`, which is software). The image
+is a load address, `$9800`, then 14,080 bytes up to `$CEFF`. Once BASIC's
+cold start has copied its vectors to `$0300-$030B`, VICE writes the image to
+RAM (under the ROMs too) and copies the 12 bytes at `$C000`, the wedge's own
+vector block, to `$0300`. The wedge lowers BASIC's top of memory to `$9800`
+itself, before the first typed line runs. Setting the option while running
+installs at once, if BASIC's vectors are still the stock ones.
+
+### The feature set: v2.0 by default, v3 by switch
+
+The model is VIC-X v2.0 as it starts: VERSION `$02`, and of the CAP_FEAT2
+features the maths unit (X6) and the no-badlines bit (X8), so CAP_FEAT
+reads `$9F`, CAP_FEAT2 `$A0` and CAP_BLIT `$DF`, the same as the MiSTer and
+Commodore 64 Ultimate cores of v2.0. The v3 features are in the model too,
+experimental and switched off:
+
+- `-vicxfeat2 <value>` (resource `VICXFeat2`, 0-255, default 160 = `$A0`)
+  sets what CAP_FEAT2 reports and with it what the model has: bit 0 hires
+  layers (X1), 1 2-bit bitmaps (X2), 2 text layers (X3), 3 opaque colour 0
+  (X4), 4 the pixel blitter (X5, and CAP_BLIT bit 5 with it), 5 the maths
+  unit (X6), 6 port offsets (X7), 7 no badlines (X8). `-vicxfeat2 255`
+  switches everything on. A feature that is off behaves as in a build
+  without it: its registers read `$FF` and ignore writes, and its layer
+  mode and CTRL bits do nothing.
+- `-vicxkawari` (resource `VICXKawari`, default off; `+vicxkawari` turns it
+  off) adds the Kawari front-end, CAP_FEAT bit 6 (VIC-X's
+  `notes/v3-plan.md` section 8): "VIC2" at `$D03F` unlocks VIC-II Kawari's
+  registers at `$D02F-$D03F`, and its ports, maths, overlay, palette, modes,
+  DMA and blitter run on the VIC-X engine. It is never unlocked together
+  with VIC-X. It needs port offsets (feature bit 6) and stays off without
+  them. Kawari's own tests, 80-column driver and demos run through
+  `tests/run-kawari.py` in the VIC-X repository.
+
+With hires layers (bit 0) switched on the canvas has two pixels per C64
+pixel while VIC-X is enabled, so screenshots are twice as wide; without
+them it is the stock canvas. The width is best chosen before x64sc starts (the
+command line or vice.ini): the GTK3 build crashes when the canvas changes
+width while it runs, which happens when `VICXFeat2`'s bit 0 or `VICXEnable`
+is changed from the monitor with hires layers on, or when a snapshot taken
+with hires layers is loaded into an x64sc started without them (start it
+with `-vicxfeat2 255` first). The headless build has no such limit. A
+snapshot keeps the feature set it was taken
+with and sets it when it is loaded. A snapshot of the v2 line from before
+the switches loads with every feature on, as that line then had them; one
+of v1 leaves the set as it is.
+
 ## The Ultimate's turbo and REU preload
 
 x64sc also has the turbo of the Ultimate 64 / C64 Ultimate and its "REU
@@ -57,7 +105,8 @@ In the GTK3 build the turbo settings are under Machine, "Ultimate turbo".
 - **Registers:** `$D031` (speed index, bit 7 = no badline stalls), `$D030`
   bit 0 (TurboEnable), `$D07A`/`$D07B` (SuperCPU normal/turbo) and `$D0BC`
   (SuperCPU detection), with their mirrors in `$D0xx`. Each is there only
-  in the modes that enable it.
+  in the modes that enable it. While Kawari is unlocked, `$D030`-`$D03F`
+  are Kawari's.
 - **Reset:** the registers clear and the machine runs at 1 MHz for 2^22
   PHI2 cycles (4.26 s PAL), whatever is set.
 - **Speed:** the CPU makes N cycles in a PHI2 cycle (47 and 63 for the
@@ -72,7 +121,7 @@ In the GTK3 build the turbo settings are under Machine, "Ultimate turbo".
   cycles, measured), fewer below. A CIA takes one access per PHI2 cycle.
 - **A bus cycle:** I/O 1 and 2 (REU and UCI registers), cartridge ROM,
   the CIAs' interrupt registers, `$D01E`/`$D01F`, a write to `$FF00`,
-  VIC-X's registers and the XRAM windows. It takes the rest
+  VIC-X's and Kawari's registers and the XRAM windows. It takes the rest
   of the PHI2 cycle if the CPU comes to it in the cycle's first three
   eighths, else the next cycle, and waits for BA.
 - **Badline timing off:** BA low does not hold the CPU's fast reads.
@@ -115,11 +164,12 @@ Limits:
 | `src/vicx/vicx.c`, `vicx.h` | the VIC-X block: unlock, registers, ports, VRAM, register space, palette, layers, sprite engine, IRQ, snapshot module `VICX` |
 | `src/c64/c64.c` | `$D000-$D0FF` I/O device passes the full offset to VIC-X (mask `$ff`); `$D100-$D3FF` mirror writes cancel a partial unlock |
 | `src/c64/c64-snapshot.c` | writes/reads the `VICX` module (only written while VIC-X is enabled) |
-| `src/viciisc/vicii.c` | `vicii_reset()` resets and locks VIC-X |
+| `src/viciisc/vicii.c` | `vicii_reset()` resets and locks VIC-X, and arms the VIC-X BASIC install |
 | `src/viciisc/vicii-irq.c` | registers VIC-X as its own source on the CPU's IRQ line, and hands it `vicii_steal_cycles` for DMA |
 | `src/c64/c64memsc.c` | XRAM windows: patched copies of the memory tables while a window is on; `mem_mmu_translate` keeps cached opcode ranges out of windows |
 | `src/c64/cart/reu.c`, `reu.h` | `reu_get_ram()`: XRAM is the REU's memory |
 | `src/viciisc/vicii-cycle.c` | start of frame: FRAME counter and canvas palette update; start of line: VIC-X latches CTRL and the layer setup |
+| `src/viciisc/vicii-draw-cycle.c` (`vicx_hidegfx`) | VIC-II graphics drawn as `$D021` background on lines where X8 or a Kawari hires mode hides them |
 | `src/viciisc/vicii-draw-cycle.c`, `viciitypes.h` | `vicii.xbgbuf[]`: where each line-buffer pixel came from (foreground, `$D021`, border) |
 | `src/viciisc/vicii.c` (`vicii_raster_draw_handler`) | mixes the layers into the finished line before it is drawn |
 | `src/viciisc/vicii-resources.c`, `vicii-cmdline-options.c` | register the resource and options |
@@ -147,6 +197,21 @@ colours unless the remap is on.
 
 ## Limitations
 
+- Kawari front-end: DMA that touches C64 RAM holds the CPU, as VIC-X DMA
+  does, where a Kawari uses idle VIC-II cycles, so cycle-timed Kawari code
+  (krps) sees different timing. `$D011/$D016` scroll in hires modes, hires
+  pixels in sprite-background collisions and the undocumented mode 001 are
+  not modelled. A Kawari operation waiting behind another is not kept in
+  snapshots.
+- Kawari front-end, a third start: a `$D03B` start while one operation
+  already waits ends the running one at once (`kw_dma`: `alarm_unset`,
+  `dma_finish`), so the waiting one runs and the new one waits. The
+  hardware holds the CPU instead until the engine takes the waiting one.
+  Neither loses an operation, but here the running one is completed at
+  once instead of over its normal time. The end of an operation leaves the
+  IDX bytes the CPU wrote while it ran (`kw.idx_written`), as the hardware
+  does.
+
 - The canvas palette is rebuilt once per frame, so a palette change in the
   middle of a frame shows from the next frame. A true per-pixel 24-bit path
   would need changes in every VICE renderer.
@@ -170,7 +235,7 @@ colours unless the remap is on.
   for one cycle per 8 bytes; a transfer touching C64 RAM halts the CPU one
   cycle per byte (and while the VIC-II holds the bus), like the REU.
 - Of the optional blitter operations, CAP_BLIT ($D05B) reports what this
-  model has all of them ($DF): expand and masked expand, remap, scaled
+  model has all of them ($DF, and $FF with the v3 pixel blitter, bit 5): expand and masked expand, remap, scaled
   copy, the direction bits, lists in VRAM and the scaled copy's start
   fractions (bit 6: +28 Y, +29 X in 256ths; source row (Y fraction + r *
   Y step) >> 8 and byte (X fraction + x * X step) >> 8, r and x counted

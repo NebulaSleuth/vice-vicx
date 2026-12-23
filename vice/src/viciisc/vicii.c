@@ -168,19 +168,49 @@ static int vicii_get_crt_type(void)
     }
 }
 
+/* VIC-X: the pixel aspect ratio is for a pixel of the rendered frame.
+   With the canvas at two pixels per C64 pixel it is half the usual one,
+   unless double size doubles the lines (1x2), which brings it back. */
+static void vicii_update_aspect(void)
+{
+    float a = vicii_get_pixel_aspect();
+    int ds = 0;
+
+    if (vicii.xscale == 2) {
+        resources_get_int("VICIIDoubleSize", &ds);
+        if (!ds) {
+            a /= 2.0f;
+        }
+    }
+    vicii.raster.geometry->pixel_aspect_ratio = a;
+}
+
+/* VICIIDoubleSize changed: the aspect ratio follows (VIC-X) */
+static void vicii_double_size_changed(const char *name, void *param)
+{
+    if (vicii.initialized && vicii.xscale == 2) {
+        vicii_update_aspect();
+        video_viewport_resize(vicii.raster.canvas, 1);
+    }
+}
+
 static void vicii_set_geometry(void)
 {
-    unsigned int width, height;
+    unsigned int width, height, xs;
 
-    width = vicii.screen_leftborderwidth + VICII_SCREEN_XPIX + vicii.screen_rightborderwidth;
+    /* VIC-X: while it is enabled with hires layers (X1) switched on the
+       canvas has two pixels per C64 pixel; everything else is drawn doubled */
+    xs = vicii.xscale = vicx_xscale();
+    vicii.wbuf_valid = 0;
+    width = (vicii.screen_leftborderwidth + VICII_SCREEN_XPIX + vicii.screen_rightborderwidth) * xs;
     height = vicii.last_displayed_line - vicii.first_displayed_line + 1;
 
     raster_set_geometry(&vicii.raster,
                         width, height, /* canvas dimensions */
                         width, vicii.screen_height, /* screen dimensions */
-                        VICII_SCREEN_XPIX, VICII_SCREEN_YPIX, /* gfx dimensions */
-                        VICII_SCREEN_TEXTCOLS, VICII_SCREEN_TEXTLINES, /* text dimensions */
-                        vicii.screen_leftborderwidth, VICII_NO_BORDER_FIRST_DISPLAYED_LINE, /* gfx position */
+                        VICII_SCREEN_XPIX * xs, VICII_SCREEN_YPIX, /* gfx dimensions */
+                        VICII_SCREEN_TEXTCOLS * xs, VICII_SCREEN_TEXTLINES, /* text dimensions */
+                        vicii.screen_leftborderwidth * xs, VICII_NO_BORDER_FIRST_DISPLAYED_LINE, /* gfx position */
                         0, /* gfx area doesn't move */
                         vicii.first_displayed_line,
                         vicii.last_displayed_line,
@@ -193,7 +223,8 @@ static void vicii_set_geometry(void)
     vicii.raster.display_xstop = width;
     vicii.raster.dont_cache_all = 1;
 
-    vicii.raster.geometry->pixel_aspect_ratio = vicii_get_pixel_aspect();
+    vicii_set_double_mode(xs);
+    vicii_update_aspect();
     vicii.raster.viewport->crt_type = vicii_get_crt_type();
 }
 
@@ -273,6 +304,7 @@ raster_t *vicii_init(unsigned int flag)
 
     vicii.vmli = 0;
 
+    resources_register_callback("VICIIDoubleSize", vicii_double_size_changed, NULL);
     vicii.initialized = 1;
 
     return &vicii.raster;
@@ -309,6 +341,7 @@ void vicii_reset(void)
 
     /* every reset locks VIC-X and restores its defaults */
     vicx_reset();
+    vicx_basic_reset();     /* and VIC-X BASIC, if set, installs again */
 }
 
 /* called at powerup */
@@ -437,7 +470,9 @@ void vicii_raster_draw_handler(void)
     }
 #endif
     /* VIC-X: mix the layers into the finished line before it is drawn */
-    vicx_mix_line(vicii.dbuf, vicii.xbgbuf, vicii.raster_line);
+    vicx_mix_line(vicii.dbuf, vicii.xbgbuf,
+                  vicii.xscale == 2 ? vicii.wbuf : NULL, &vicii.wbuf_valid,
+                  vicii.raster_line);
 
     /* VIC-X: after the frame's last line is mixed, give the canvas the
        palette of this frame before raster_line_emulate() renders it at

@@ -1,7 +1,7 @@
 /*
  * vicx.h - VIC-X graphics and memory extension (unlock, registers, VRAM
  *          ports, palette, VIC-II colour remap, tile and bitmap layers, sprite
- *          engine).
+ *          engine; v2: opaque colour 0, port offsets and the maths unit).
  *
  * This file is part of VICE, the Versatile Commodore Emulator.
  * See README for copyright notice.
@@ -35,7 +35,24 @@ struct snapshot_s;
 #define VICX_FIRST_REG      0x40
 #define VICX_LAST_REG       0x6f
 
-#define VICX_VERSION        0x01    /* spec 0.1 (draft): major in high nibble */
+#define VICX_VERSION        0x02    /* spec 0.2 (v2): major in high nibble */
+
+/* CAP_FEAT ($D047) and CAP_FEAT2 ($D05C, v2).  What CAP_FEAT2 and CAP_FEAT
+   bit 6 read is chosen at run time (resources VICXFeat2 and VICXKawari,
+   vicx.c): v2 is the maths unit and the no-badlines bit, and the other six
+   CAP_FEAT2 features and the Kawari front-end are v3. */
+#define VICX_CAP_FEAT_V1    0x1f    /* tiles, bitmaps, sprites, blitter, windows */
+#define VICX_CAP_FEAT_FEAT2 0x80    /* CAP_FEAT2 is valid */
+#define VICX_CAP_FEAT_KAWARI 0x40   /* the Kawari front-end (v3) */
+#define VICX_FEAT2_HIRES    0x01    /* X1 hires layers */
+#define VICX_FEAT2_BITMAP2  0x02    /* X2 2-bit bitmap */
+#define VICX_FEAT2_TEXT     0x04    /* X3 text layer */
+#define VICX_FEAT2_OPAQUE0  0x08    /* X4 opaque colour 0 */
+#define VICX_FEAT2_PIXBLIT  0x10    /* X5 pixel blitter */
+#define VICX_FEAT2_MATH     0x20    /* X6 maths unit */
+#define VICX_FEAT2_PORTOFS  0x40    /* X7 port offsets */
+#define VICX_FEAT2_NOBADL   0x80    /* X8 no-badlines bit */
+#define VICX_FEAT2_V2       (VICX_FEAT2_MATH | VICX_FEAT2_NOBADL)   /* the default: VIC-X v2.0 */
 #define VICX_VRAM_SIZE      0x20000 /* 128 KB */
 #define VICX_REGSPACE_BASE  0x20000
 #define VICX_REGSPACE_SIZE  0x0a00  /* $20000-$209FF */
@@ -64,6 +81,9 @@ struct snapshot_s;
 #define VICX_DMA_OP_EXPAND_MASKED 4
 #define VICX_DMA_OP_REMAP       5       /* optional (CAP_BLIT bit 1) */
 #define VICX_DMA_OP_SCALED      6       /* optional (CAP_BLIT bit 2) */
+#define VICX_DMA_OP_PIXCOPY     7       /* v2 pixel blitter (X5, CAP_BLIT bit 5) */
+#define VICX_DMA_OP_PIXFILL     8
+#define VICX_DMA_PIX_SKIP       0x10    /* +28 bit 4: PIXCOPY skips transparent pixels */
 #define VICX_DMA_SPACE_C64      0       /* +1 bits 0-1 source, 2-3 destination */
 #define VICX_DMA_SPACE_VRAM     1       /* the port address space */
 #define VICX_DMA_SPACE_XRAM     2
@@ -80,9 +100,11 @@ struct snapshot_s;
 #define VICX_CAP_BLIT_SCALED    0x04
 #define VICX_CAP_BLIT_DIRECTION 0x08
 #define VICX_CAP_BLIT_LIST      0x10
+#define VICX_CAP_BLIT_PIXEL     0x20    /* v3 (X5): PIXCOPY and PIXFILL; follows CAP_FEAT2 bit 4 */
 #define VICX_CAP_BLIT_FRACTION  0x40    /* scaled copy start fractions (+28 Y, +29 X) */
 #define VICX_CAP_BLIT_FAULT     0x80    /* the DMA fault bit (IRQ_STAT bit 3) and protected lists */
-#define VICX_CAP_BLIT           (VICX_CAP_BLIT_EXPAND | VICX_CAP_BLIT_REMAP | VICX_CAP_BLIT_SCALED | VICX_CAP_BLIT_DIRECTION | VICX_CAP_BLIT_LIST | VICX_CAP_BLIT_FRACTION | VICX_CAP_BLIT_FAULT)
+/* without bit 5, the pixel blitter, which vicx.c adds when X5 is switched on */
+#define VICX_CAP_BLIT_FIXED     (VICX_CAP_BLIT_EXPAND | VICX_CAP_BLIT_REMAP | VICX_CAP_BLIT_SCALED | VICX_CAP_BLIT_DIRECTION | VICX_CAP_BLIT_LIST | VICX_CAP_BLIT_FRACTION | VICX_CAP_BLIT_FAULT)
 #define VICX_DMA_BYTES_PER_CYCLE 8      /* background speed, about 8 MB/s */
 
 /* CPU windows */
@@ -111,6 +133,14 @@ struct snapshot_s;
 #define VICX_LMODE_BITMAP8      0x03
 #define VICX_LMODE_TILE16       0x04
 #define VICX_LMODE_DOUBLEWIDTH  0x08
+#define VICX_LMODE_OPAQUE0      0x10    /* v2 (X4): colour 0 is opaque */
+#define VICX_LMODE_EXTMASK      0x60    /* v2: extended mode (X2 2-bit, X3 text, 1-bit) */
+#define VICX_LMODE_EXT_BITMAP2  0x20    /* v2 (X2): 2-bit bitmap, four pixels a byte */
+#define VICX_LMODE_EXT_TEXT     0x40    /* v2 (X3): text layer */
+#define VICX_LMODE_TEXT_SWAP    0x01    /* v2 (X3) text: the two character sets swapped */
+#define VICX_LMODE_EXT_BITMAP1  0x60    /* v2 (X3): 1-bit bitmap, eight pixels a byte */
+#define VICX_LMODE_HIRES        0x80    /* v2 (X1): 640 across; 4-bit bitmaps, 4-bit 16x16 tiles, the extended modes */
+#define VICX_FONT_SIZE          4096    /* v2 (X3): a text layer's two character sets */
 #define VICX_STRIDE_MASK        0x7ff
 #define VICX_SCROLL_MASK        0xfff
 /* tile map entries */
@@ -138,6 +168,7 @@ struct snapshot_s;
 #define VICX_CTRL_SPR       0x04
 #define VICX_CTRL_PALMAP    0x08
 #define VICX_CTRL_BGTRANS   0x10
+#define VICX_CTRL_NOBADL    0x20    /* v2 (X8): hide the VIC-II graphics, no badlines */
 
 int vicx_resources_init(void);
 void vicx_resources_shutdown(void);
@@ -152,10 +183,17 @@ int vicx_window_for_page(unsigned int page);
 uint8_t vicx_window_read(uint16_t addr);
 void vicx_window_store(uint16_t addr, uint8_t value);
 void vicx_reset(void);
+void vicx_basic_reset(void);
 void vicx_start_of_frame(void);
 void vicx_end_of_frame(void);
 void vicx_start_of_line(void);
-void vicx_mix_line(uint8_t *dbuf, const uint8_t *src, unsigned int line);
+/* v2 (X8): CTRL bit 5 as latched for this raster line; the VIC-II skips its
+   badlines and draws its graphics as background while it is set */
+extern int vicx_nobadlines;
+extern int vicx_hidegfx;        /* VIC-II graphics hidden (X8, Kawari hires) */
+int vicx_kawari_active(void);
+void vicx_mix_line(uint8_t *dbuf, const uint8_t *src, uint8_t *wbuf, int *wbuf_valid,
+                   unsigned int line);
 
 /* VIC-II I/O hooks.  `addr' is the offset from $D000 ($00-$FF).  The
    d000 functions replace vicii_store/read/peek for $D000-$D0FF, the
@@ -172,6 +210,14 @@ int vicx_snapshot_read_module(struct snapshot_s *s);
 
 /* Monitor/test helpers */
 int vicx_is_enabled(void);
+/* canvas pixels per C64 pixel: 2 while VIC-X is enabled with hires layers
+   (X1) switched on, else 1 */
+unsigned int vicx_xscale(void);
+
+/* in viciisc: vicx_xscale() changed, so the canvas width changes */
+void vicii_vicx_resize(void);
+/* in viciisc: double size as 1x2 (canvas at 2x) or 2x2 */
+void vicii_set_double_mode(unsigned int xscale);
 int vicx_is_unlocked(void);
 /* a register at $D000 + ofs is VIC-X's or Kawari's now, not the VIC-II's */
 int vicx_owns_reg(unsigned int ofs);

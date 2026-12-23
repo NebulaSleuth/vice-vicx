@@ -229,6 +229,12 @@ static DRAW_INLINE void draw_graphics(int i)
             break;
     }
 
+    /* VIC-X X8 and Kawari hires: the graphics are hidden, every pixel background */
+    if (vicx_hidegfx) {
+        cc = COL_D021;
+        pixel_pri = 0;
+    }
+
     render_buffer[i] = cc;
     pri_buffer[i] = pixel_pri;
 }
