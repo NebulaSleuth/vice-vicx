@@ -52,12 +52,16 @@ CLOCK maincpu_clk_limit = 0L;
 /* Mask: BA low */
 int maincpu_ba_low_flags = 0;
 
-/* One PHI2 cycle: the machine's clock */
+/* One PHI2 cycle: the machine's clock.  A change of the turbo's speed
+   (u64turbo.c) is in force from its edge. */
 #define CLK_INC_PHI2()                             \
     interrupt_delay();                             \
     maincpu_clk++;                                 \
     maincpu_ba_low_flags &= ~MAINCPU_BA_LOW_VICII; \
-    maincpu_ba_low_flags |= vicii_cycle()
+    maincpu_ba_low_flags |= vicii_cycle();         \
+    if (u64turbo_pending) {                        \
+        u64turbo_edge();                           \
+    }
 
 /* ------------------------------------------------------------------------- */
 
@@ -77,8 +81,10 @@ int maincpu_ba_low_flags = 0;
    - a CIA register other than the interrupt register: as a chip register,
      but one in a PHI2 cycle.
    - a bus cycle, for everything else: it takes what is left of the PHI2
-     cycle, or waits for the next one if the cycle is too far on, with the
-     C64's BA rule.
+     cycle, or waits for the next one if the cycle is too far on.  A read
+     waits for BA as the 6510's does; a write waits for BA too, as the
+     Ultimate's slow accesses do (the 6510's own writes are fast ones here
+     or come within three cycles of BA's fall).
 
    With badline timing off, BA low does not hold a fast read. */
 
@@ -114,7 +120,8 @@ inline static void turbo_clk_inc(void)
         int over = u64turbo_slot - turbo_n();
 
         turbo_phi2();
-        if (over > 0 && over <= u64turbo_io_extra) {
+        /* not in the IEC window, where a PHI2 cycle is one CPU cycle */
+        if (over > 0 && over <= u64turbo_io_extra && over < turbo_n()) {
             u64turbo_slot = over;
         }
         return;
@@ -165,13 +172,15 @@ static void turbo_access(unsigned int kind, unsigned int addr, int write, uint8_
             turbo_fast = 1;
             return;
         case U64TURBO_PAGE_CIA:
-            if ((addr & 0x0f) == 0x0d) {
-                break;
-            }
+            /* one access to a CIA in a PHI2 cycle, the interrupt
+               register's bus cycle among them */
             if (u64turbo_cia_clk == maincpu_clk + 1) {
                 turbo_phi2();
             }
             u64turbo_cia_clk = maincpu_clk + 1;
+            if ((addr & 0x0f) == 0x0d) {
+                break;
+            }
             u64turbo_slot += u64turbo_io_extra;
             if (write && (addr & 0xff00) == 0xdd00) {
                 u64turbo_cia2_store((uint16_t)addr, value);
@@ -192,7 +201,11 @@ static void turbo_access(unsigned int kind, unsigned int addr, int write, uint8_
        first three eighths (the bus takes the address until then), else
        the next one */
     turbo_fast = 0;
-    if (u64turbo_slot * 8 > u64turbo_n * 3) {
+    if (u64turbo_slot * 8 > turbo_n() * 3) {
+        turbo_phi2();
+    }
+    /* a read waits for BA in check_ba(); a write waits here */
+    while (write && u64turbo_engine && (maincpu_ba_low_flags & MAINCPU_BA_LOW_VICII)) {
         turbo_phi2();
     }
     if (u64turbo_engine) {

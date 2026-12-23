@@ -496,8 +496,10 @@ static int set_reu_filename(const char *name, void *param)
 }
 
 /* The Ultimate's "REU Preload": a file of any length goes into the REU's
-   memory at an offset, when the unit is installed and at power-on.  It is
-   not written back. */
+   memory at an offset, when the unit is installed and at power-on.  The
+   file is not written back.  With an REU image that is written
+   (REUImageWrite) the image is saved as the REU's memory is, the preloaded
+   bytes among it. */
 static void reu_preload(void)
 {
     FILE *fd;
@@ -518,6 +520,12 @@ static void reu_preload(void)
         return;
     }
     n = fread(reu_ram + offset, 1, reu_size - offset, fd);
+    if (ferror(fd)) {
+        log_error(reu_log, "Reading preload file %s failed after %u bytes.",
+                  reu_preload_name, (unsigned int)n);
+        fclose(fd);
+        return;
+    }
     fclose(fd);
     log_message(reu_log, "Preloaded %u bytes of %s at offset $%06x.",
                 (unsigned int)n, reu_preload_name, (unsigned int)offset);
@@ -775,6 +783,7 @@ static int reu_activate(void)
                 }
                 log_message(reu_log, "Creating REU image %s.", reu_filename);
             }
+            reu_preload();
             return 0;
         }
         log_message(reu_log, "Reading REU image %s.", reu_filename);

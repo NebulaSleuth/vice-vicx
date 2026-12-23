@@ -55,6 +55,10 @@ extern int u64turbo_io_extra;   /* CPU cycles more for a chip register */
 extern int u64turbo_slot;       /* CPU cycles made in this PHI2 cycle */
 extern CLOCK u64turbo_cia_clk;  /* the PHI2 cycle of the last CIA access, + 1 */
 
+/* A change waits for the PHI2 edge: the CPU calls u64turbo_edge() there */
+extern int u64turbo_pending;
+void u64turbo_edge(void);
+
 int u64turbo_resources_init(void);
 int u64turbo_cmdline_options_init(void);
 void u64turbo_init(void);

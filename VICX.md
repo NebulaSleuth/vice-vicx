@@ -111,6 +111,21 @@ Not as on the board:
 - The CIA ports' reads do not wait for PHI2's rising edge.
 - The monitor counts PHI2 cycles; it does not show the CPU's cycles.
 
+Limits:
+
+- With the +60K or +256K memory hacks the turbo registers are not there
+  (those hacks take `$D000` themselves, as they do for VIC-X); the manual
+  mode works.
+- The turbo is x64sc's. In x64 the settings do nothing and the registers
+  are not there.
+- A snapshot keeps the colour register writes of the PHI2 cycle it is
+  taken in, but not their pixels: after a load they are in force from that
+  cycle's first pixel. A snapshot from before the turbo loads with the
+  registers as a reset leaves them and without the hold.
+- With an REU image that is written back (`-reuimagerw`), the image is
+  saved as the REU's memory is, a preloaded file's bytes among it. The
+  preload file itself is never written.
+
 ## Where the code is
 
 | File | Change |

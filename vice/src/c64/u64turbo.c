@@ -35,6 +35,7 @@
 
 #include "alarm.h"
 #include "cmdline.h"
+#include "machine.h"
 #include "maincpu.h"
 #include "resources.h"
 #include "snapshot.h"
@@ -77,6 +78,7 @@ CLOCK u64turbo_iec_end = 0;
 int u64turbo_io_extra = 0;
 int u64turbo_slot = 0;
 CLOCK u64turbo_cia_clk = 0;
+int u64turbo_pending = 0;
 
 static alarm_t *turbo_alarm = NULL;
 
@@ -131,7 +133,9 @@ static void turbo_alarm_handler(CLOCK offset, void *data)
     }
 }
 
-/* something changed: in force at the end of this PHI2 cycle */
+/* something changed: in force at the end of this PHI2 cycle.  The CPU
+   takes it there (u64turbo_edge); an alarm would come between two of its
+   instructions, inside the PHI2 cycle. */
 static void turbo_changed(void)
 {
     if (turbo_alarm == NULL) {
@@ -139,8 +143,16 @@ static void turbo_changed(void)
         return;
     }
     if (maincpu_clk >= hold_end) {
-        alarm_set(turbo_alarm, maincpu_clk);
+        u64turbo_pending = 1;
     }
+}
+
+/* the PHI2 edge after a change (c64cpusc.c) */
+void u64turbo_edge(void)
+{
+    u64turbo_pending = 0;
+    u64turbo_slot = 0;
+    turbo_apply();
 }
 
 /* the firmware's SPEED_UPDATE: every change in the menu */
@@ -151,7 +163,9 @@ static void turbo_update(void)
     for (idx = 0; idx < 15 && speed_mhz[idx] != cpu_speed; idx++) {
     }
 
-    if (turbo_control == U64TURBO_OFF) {
+    /* only x64sc has the turbo's CPU: elsewhere the settings do nothing
+       and the registers are not there */
+    if (turbo_control == U64TURBO_OFF || machine_class != VICE_MACHINE_C64SC) {
         regs_en = 0;
         prefer = 0x80;
     } else {
@@ -185,6 +199,7 @@ void u64turbo_reset(void)
     u64turbo_iec_end = 0;
     u64turbo_slot = 0;
     u64turbo_cia_clk = 0;
+    u64turbo_pending = 0;
     hold_end = maincpu_clk + RESET_HOLD;
     turbo_apply();
     if (turbo_alarm != NULL) {
@@ -426,11 +441,29 @@ int u64turbo_snapshot_read_module(snapshot_t *s)
     uint8_t major_version, minor_version;
     snapshot_module_t *m;
     int en, pref, cia;
+    unsigned int en_idx;
     CLOCK hold, iec;
 
     m = snapshot_module_open(s, snap_module_name, &major_version, &minor_version);
     if (m == NULL) {
-        /* a snapshot from before the turbo: the settings stay */
+        /* a snapshot from before the turbo: the settings stay.  The clocks
+           kept here are this session's, and the CPU's clock is the
+           snapshot's now, so what hangs on them starts again: no hold, no
+           IEC window, and the registers as a reset leaves them, since the
+           snapshot's program never wrote them. */
+        hold_end = 0;
+        u64turbo_iec_end = 0;
+        u64turbo_cia_clk = 0;
+        u64turbo_slot = 0;
+        u64turbo_pending = 0;
+        cia2_last[0] = 0;
+        cia2_last[1] = 0;
+        d031 = 0;
+        d030_b0 = 0;
+        turbo_apply();
+        if (turbo_alarm != NULL) {
+            alarm_unset(turbo_alarm);
+        }
         return 0;
     }
 
@@ -456,6 +489,20 @@ int u64turbo_snapshot_read_module(snapshot_t *s)
         goto fail;
     }
     snapshot_module_close(m);
+
+    /* a file can hold anything: keep the settings in their ranges */
+    if (turbo_control < U64TURBO_OFF || turbo_control > U64TURBO_ENABLE_BIT) {
+        turbo_control = U64TURBO_OFF;
+    }
+    for (en_idx = 0; en_idx < 16 && speed_mhz[en_idx] != cpu_speed; en_idx++) {
+    }
+    if (en_idx == 16) {
+        cpu_speed = 1;
+    }
+    badline_timing = badline_timing ? 1 : 0;
+    scpu_detect = scpu_detect ? 1 : 0;
+    d030_b0 = d030_b0 ? 1 : 0;
+    u64turbo_pending = 0;
 
     regs_en = (unsigned int)en & 7;
     prefer = (unsigned int)pref & 0x8f;

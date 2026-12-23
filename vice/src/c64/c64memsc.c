@@ -209,6 +209,10 @@ static void mem_u64turbo_pages(void)
     unsigned int page;
     int io = (mem_read_tab[mem_config][0xd0] == c64io_d000_read);
     int windows = vicx_windows_active();
+    /* $8000-$BFFF without a cartridge: the write hooks there (c64meminit.c)
+       store to the C64's RAM and nothing else */
+    int no_cart = (cartridge_get_id(0) == CARTRIDGE_NONE
+                   && !cartridge_type_enabled(CARTRIDGE_EXPERT));
 
     for (page = 0; page < 0x100; page++) {
         read_func_ptr_t r = mem_read_tab[mem_config][page];
@@ -233,7 +237,8 @@ static void mem_u64turbo_pages(void)
                 || r == c64memrom_basic64_read || r == c64memrom_kernal64_read) {
                 cr = U64TURBO_PAGE_FAST;
             }
-            if (page == 0 || w == ram_store || w == ram_hi_store) {
+            if (page == 0 || w == ram_store || w == ram_hi_store
+                || (no_cart && (w == raml_no_ultimax_store || w == ramh_no_ultimax_store))) {
                 cw = (page == 0xff) ? U64TURBO_PAGE_FF : U64TURBO_PAGE_FAST;
             }
         }
