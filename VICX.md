@@ -189,11 +189,14 @@ colours unless the remap is on.
   for one cycle per 8 bytes; a transfer touching C64 RAM halts the CPU one
   cycle per byte (and while the VIC-II holds the bus), like the REU.
 - Of the optional blitter operations, CAP_BLIT ($D05B) reports what this
-  model has all of them ($7F with the v2 pixel blitter, bit 5): expand and masked expand, remap, scaled
+  model has all of them ($DF, and $FF with the v3 pixel blitter, bit 5): expand and masked expand, remap, scaled
   copy, the direction bits, lists in VRAM and the scaled copy's start
   fractions (bit 6: +28 Y, +29 X in 256ths; source row (Y fraction + r *
   Y step) >> 8 and byte (X fraction + x * X step) >> 8, r and x counted
-  before mirror or backwards). Strides are signed. A list
+  before mirror or backwards), and with bit 7 the DMA fault bit (IRQ_STAT
+  and IRQ_EN bit 3: a start while busy, a list of 4096 entries without an
+  end) and protected lists (DMA_CMD bit 3 with bit 2: an entry whose
+  destination space is not 1 ends the list, with the fault bit). Strides are signed. A list
   counts 32 bytes more per descriptor for the busy time.
   An expand counts its destination bytes for the busy time.
   A remap reads its table as it starts and counts 256 bytes more.

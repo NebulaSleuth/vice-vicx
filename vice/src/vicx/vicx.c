@@ -134,7 +134,7 @@ typedef struct vicx_s {
 
     /* DMA engine */
     int dma_busy;
-    int dma_irq_pending;        /* raise IRQ_STAT bit 1 when the chain ends */
+    int dma_irq_pending;        /* when the chain or list ends: 1 raise IRQ_STAT bit 1 (done), 2 bit 3 (fault) */
     CLOCK dma_done_clk;
     int int_valid;              /* int_num has been registered */
 
@@ -799,8 +799,13 @@ static void dma_finish(void)
     vicx.dma_busy = 0;
     kw_dma_finished();
     if (vicx.dma_irq_pending) {
+        if (vicx.dma_irq_pending & 1) {
+            vicx.irq_stat |= VICX_IRQ_DMA;
+        }
+        if (vicx.dma_irq_pending & 2) {
+            vicx.irq_stat |= VICX_IRQ_FAULT;
+        }
         vicx.dma_irq_pending = 0;
-        vicx.irq_stat |= VICX_IRQ_DMA;
         irq_update();
     }
 }
@@ -814,7 +819,11 @@ static void dma_alarm_handler(CLOCK offset, void *data)
 /* DMA_CMD write: run descriptor n and the chain behind it.  Each descriptor
    runs at most once per start; a link back to one already run ends the
    chain.  The VICE model moves the data at once; background transfers keep
-   DMA_CMD busy for the time they would take. */
+   DMA_CMD busy for the time they would take.
+   With CAP_BLIT bit 7: a start while busy sets the fault bit at once; a list
+   sets it at its end when 4096 entries ran, or when it was started protected
+   (bit 3) and met an entry whose destination space is not 1, which ends it
+   with that entry not run. */
 static void dma_start(uint8_t cmd)
 {
     unsigned long background = 0;
@@ -822,6 +831,10 @@ static void dma_start(uint8_t cmd)
     int n = cmd & 3;
 
     if (vicx.dma_busy) {
+        if (VICX_CAP_BLIT & VICX_CAP_BLIT_FAULT) {
+            vicx.irq_stat |= VICX_IRQ_FAULT;
+            irq_update();
+        }
         return;                                 /* ignored while busy */
     }
     vicx.dma_irq_pending = 0;
@@ -834,6 +847,8 @@ static void dma_start(uint8_t cmd)
                       | ((uint32_t)vicx.regspace[VICX_DMALIST_OFFSET + 2] << 16);
         uint8_t d[VICX_DMADESC_SIZE];
         int k, j;
+        int fault = (VICX_CAP_BLIT & VICX_CAP_BLIT_FAULT) != 0;
+        int prot = fault && (cmd & VICX_DMA_CMD_PROTECT);
 
         for (k = 0; k < VICX_DMALIST_MAX; k++) {
             for (j = 0; j < VICX_DMADESC_SIZE; j++) {
@@ -841,13 +856,20 @@ static void dma_start(uint8_t cmd)
             }
             background += VICX_DMADESC_SIZE;
             if (d[0] == 0xff) {
+                fault = 0;
                 break;
             }
+            if (prot && ((d[1] >> 2) & 3) != VICX_DMA_SPACE_VRAM) {
+                break;                          /* it may not run: the list ends, a fault */
+            }
             if (d[1] & VICX_DMA_IRQ) {
-                vicx.dma_irq_pending = 1;
+                vicx.dma_irq_pending |= 1;
             }
             background += dma_run(d);
             la += VICX_DMADESC_SIZE;
+        }
+        if (fault) {
+            vicx.dma_irq_pending |= 2;          /* no entry ended it, or one was refused */
         }
         n = -1;
     }
@@ -857,7 +879,7 @@ static void dma_start(uint8_t cmd)
 
         ran |= 1 << n;
         if (d[1] & VICX_DMA_IRQ) {
-            vicx.dma_irq_pending = 1;
+            vicx.dma_irq_pending |= 1;
         }
         background += dma_run(d);
         n = (next == 0xff) ? -1 : next;
@@ -992,7 +1014,7 @@ static void reg_write(uint16_t reg, uint8_t value)
             vicx.ctrl = value & ((VICX_CAP_FEAT2 & VICX_FEAT2_NOBADL) ? 0x3f : 0x1f);
             break;
         case 0x49:
-            vicx.irq_en = value & 0x07;
+            vicx.irq_en = value & (0x07 | ((VICX_CAP_BLIT & VICX_CAP_BLIT_FAULT) ? VICX_IRQ_FAULT : 0));
             irq_update();
             break;
         case 0x4a:
@@ -2833,7 +2855,7 @@ int vicx_snapshot_read_module(snapshot_t *s)
         if (SMR_B(m, &busy) < 0 || SMR_B(m, &pend) < 0 || SMR_DW(m, &left) < 0) {
             goto fail;
         }
-        vicx.dma_irq_pending = pend ? 1 : 0;
+        vicx.dma_irq_pending = pend & 3;
         if (busy) {
             vicx.dma_busy = 1;
             vicx.dma_done_clk = maincpu_clk + left;
