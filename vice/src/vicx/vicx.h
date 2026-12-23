@@ -35,13 +35,15 @@ struct snapshot_s;
 #define VICX_FIRST_REG      0x40
 #define VICX_LAST_REG       0x6f
 
-#define VICX_VERSION        0x02    /* spec 0.2 (v2 draft): major in high nibble */
+#define VICX_VERSION        0x02    /* spec 0.2 (v2): major in high nibble */
 
-/* CAP_FEAT ($D047) and CAP_FEAT2 ($D05C, v2) */
+/* CAP_FEAT ($D047) and CAP_FEAT2 ($D05C, v2).  What CAP_FEAT2 and CAP_FEAT
+   bit 6 read is chosen at run time (resources VICXFeat2 and VICXKawari,
+   vicx.c): v2 is the maths unit and the no-badlines bit, and the other six
+   CAP_FEAT2 features and the Kawari front-end are v3. */
 #define VICX_CAP_FEAT_V1    0x1f    /* tiles, bitmaps, sprites, blitter, windows */
 #define VICX_CAP_FEAT_FEAT2 0x80    /* CAP_FEAT2 is valid */
-#define VICX_CAP_FEAT_KAWARI 0x40   /* the Kawari front-end (v2) */
-#define VICX_CAP_FEAT       (VICX_CAP_FEAT_V1 | VICX_CAP_FEAT_KAWARI | VICX_CAP_FEAT_FEAT2)
+#define VICX_CAP_FEAT_KAWARI 0x40   /* the Kawari front-end (v3) */
 #define VICX_FEAT2_HIRES    0x01    /* X1 hires layers */
 #define VICX_FEAT2_BITMAP2  0x02    /* X2 2-bit bitmap */
 #define VICX_FEAT2_TEXT     0x04    /* X3 text layer */
@@ -50,7 +52,7 @@ struct snapshot_s;
 #define VICX_FEAT2_MATH     0x20    /* X6 maths unit */
 #define VICX_FEAT2_PORTOFS  0x40    /* X7 port offsets */
 #define VICX_FEAT2_NOBADL   0x80    /* X8 no-badlines bit */
-#define VICX_CAP_FEAT2      (VICX_FEAT2_HIRES | VICX_FEAT2_BITMAP2 | VICX_FEAT2_TEXT | VICX_FEAT2_OPAQUE0 | VICX_FEAT2_PIXBLIT | VICX_FEAT2_MATH | VICX_FEAT2_PORTOFS | VICX_FEAT2_NOBADL)
+#define VICX_FEAT2_V2       (VICX_FEAT2_MATH | VICX_FEAT2_NOBADL)   /* the default: VIC-X v2.0 */
 #define VICX_VRAM_SIZE      0x20000 /* 128 KB */
 #define VICX_REGSPACE_BASE  0x20000
 #define VICX_REGSPACE_SIZE  0x0a00  /* $20000-$209FF */
@@ -98,10 +100,11 @@ struct snapshot_s;
 #define VICX_CAP_BLIT_SCALED    0x04
 #define VICX_CAP_BLIT_DIRECTION 0x08
 #define VICX_CAP_BLIT_LIST      0x10
-#define VICX_CAP_BLIT_PIXEL     0x20    /* v2 (X5): PIXCOPY and PIXFILL */
+#define VICX_CAP_BLIT_PIXEL     0x20    /* v3 (X5): PIXCOPY and PIXFILL; follows CAP_FEAT2 bit 4 */
 #define VICX_CAP_BLIT_FRACTION  0x40    /* scaled copy start fractions (+28 Y, +29 X) */
 #define VICX_CAP_BLIT_FAULT     0x80    /* the DMA fault bit (IRQ_STAT bit 3) and protected lists */
-#define VICX_CAP_BLIT           (VICX_CAP_BLIT_EXPAND | VICX_CAP_BLIT_REMAP | VICX_CAP_BLIT_SCALED | VICX_CAP_BLIT_DIRECTION | VICX_CAP_BLIT_LIST | VICX_CAP_BLIT_PIXEL | VICX_CAP_BLIT_FRACTION | VICX_CAP_BLIT_FAULT)
+/* without bit 5, the pixel blitter, which vicx.c adds when X5 is switched on */
+#define VICX_CAP_BLIT_FIXED     (VICX_CAP_BLIT_EXPAND | VICX_CAP_BLIT_REMAP | VICX_CAP_BLIT_SCALED | VICX_CAP_BLIT_DIRECTION | VICX_CAP_BLIT_LIST | VICX_CAP_BLIT_FRACTION | VICX_CAP_BLIT_FAULT)
 #define VICX_DMA_BYTES_PER_CYCLE 8      /* background speed, about 8 MB/s */
 
 /* CPU windows */
@@ -207,8 +210,11 @@ int vicx_snapshot_read_module(struct snapshot_s *s);
 
 /* Monitor/test helpers */
 int vicx_is_enabled(void);
+/* canvas pixels per C64 pixel: 2 while VIC-X is enabled with hires layers
+   (X1) switched on, else 1 */
+unsigned int vicx_xscale(void);
 
-/* in viciisc: VIC-X was enabled or disabled, so the canvas width changes */
+/* in viciisc: vicx_xscale() changed, so the canvas width changes */
 void vicii_vicx_resize(void);
 /* in viciisc: double size as 1x2 (canvas at 2x) or 2x2 */
 void vicii_set_double_mode(unsigned int xscale);

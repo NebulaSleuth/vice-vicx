@@ -1,14 +1,17 @@
 /*
- * vicx.c - VIC-X graphics and memory extension (v1, and v2: X1-X8).
+ * vicx.c - VIC-X graphics and memory extension (v1, v2, and the v3 features).
  *
  * Implements, per the VIC-X spec:
- *   - v2 (spec 0.2 draft): VERSION $02, CAP_FEAT bit 7 and CAP_FEAT2 $D05C,
- *     port offsets $D05D-$D060 (X7), the maths unit $D061-$D069 (X6),
- *     STATUS2 $D06A, and opaque colour 0 (X4: layer mode bit 4); hires
- *     layers, 2-bit bitmaps and text layers (X1-X3), the pixel blitter
- *     (X5), and CTRL bit 5, no badlines (X8: vicii-cycle.c skips the
- *     badline check and vicii-draw-cycle.c draws the graphics as
- *     background while vicx_nobadlines is set)
+ *   - v2 (spec 0.2): VERSION $02, CAP_FEAT bit 7 and CAP_FEAT2 $D05C,
+ *     STATUS2 $D06A, the maths unit $D061-$D069 (X6), and CTRL bit 5, no
+ *     badlines (X8: vicii-cycle.c skips the badline check and
+ *     vicii-draw-cycle.c draws the graphics as background while
+ *     vicx_nobadlines is set)
+ *   - the v3 features, each switched on by its CAP_FEAT2 bit (resource
+ *     VICXFeat2, default $A0: v2 only): port offsets $D05D-$D060 (X7),
+ *     opaque colour 0 (X4: layer mode bit 4), hires layers, 2-bit bitmaps
+ *     and text layers (X1-X3) and the pixel blitter (X5); and the Kawari
+ *     front-end (resource VICXKawari, default off)
  *   - the $D06F unlock ($56 $58 $21 written consecutively, $00 relocks,
  *     every reset locks); while locked $D040-$D06F are stock VIC-II mirrors
  *   - ID, VERSION and capability registers $D040-$D047, CTRL $D048,
@@ -172,6 +175,19 @@ typedef struct vicx_s {
 static vicx_t vicx;
 
 static int vicx_enabled = 0;    /* resource "VICXEnable" */
+
+/* The feature set, chosen at run time.  The default is VIC-X v2.0: the
+   maths unit (X6) and the no-badlines bit (X8).  The v3 features are here
+   too and switched off: a feature that is off behaves as in a build without
+   it (its registers read $FF and ignore writes, its mode and CTRL bits do
+   nothing, hdl/vicx.vhd's HAS_* generics).  The Kawari front-end needs port
+   offsets (X7), as the HDL does. */
+static int vicx_feat2 = VICX_FEAT2_V2;  /* resource "VICXFeat2": what CAP_FEAT2 reads */
+static int vicx_kawari = 0;             /* resource "VICXKawari": the Kawari front-end asked for */
+#define VICX_CAP_FEAT2  ((unsigned int)vicx_feat2)
+#define VICX_HAS_KAWARI (vicx_kawari && (vicx_feat2 & VICX_FEAT2_PORTOFS))
+#define VICX_CAP_FEAT   (VICX_CAP_FEAT_V1 | VICX_CAP_FEAT_FEAT2 | (VICX_HAS_KAWARI ? VICX_CAP_FEAT_KAWARI : 0))
+#define VICX_CAP_BLIT   (VICX_CAP_BLIT_FIXED | ((vicx_feat2 & VICX_FEAT2_PIXBLIT) ? VICX_CAP_BLIT_PIXEL : 0))
 int vicx_nobadlines = 0;        /* v2 (X8), latched per line */
 static log_t vicx_log = LOG_DEFAULT;
 
@@ -942,6 +958,8 @@ static void math_start(uint8_t op)
     }
 }
 
+static uint8_t math_read(uint16_t reg);
+
 static uint8_t reg_read(uint16_t reg, int side_effects)
 {
     uint8_t v;
@@ -982,30 +1000,48 @@ static uint8_t reg_read(uint16_t reg, int side_effects)
             return vicx.dma_busy ? 0x80 : 0x00; /* DMA_CMD: bit 7 busy */
         case 0x5b:
             return VICX_CAP_BLIT;               /* CAP_BLIT */
-        /* v2 */
+        /* v2 and v3; a feature that is switched off reads $FF */
         case 0x5c:
             return VICX_CAP_FEAT2;
-        case 0x5d:
-            return vicx.port[0].ofs;
-        case 0x5e:
-            return port_mem_read((vicx.port[0].addr + vicx.port[0].ofs) & VICX_PORT_MASK);
-        case 0x5f:
-            return vicx.port[1].ofs;
-        case 0x60:
-            return port_mem_read((vicx.port[1].addr + vicx.port[1].ofs) & VICX_PORT_MASK);
-        case 0x61: return (uint8_t)vicx.math_a;
-        case 0x62: return (uint8_t)(vicx.math_a >> 8);
-        case 0x63: return (uint8_t)vicx.math_b;
-        case 0x64: return (uint8_t)(vicx.math_b >> 8);
-        case 0x65: return vicx.math_flags;      /* bit 7 busy (never here), bit 0 divide by zero */
+        case 0x5d: case 0x5e: case 0x5f: case 0x60:
+            if (!(VICX_CAP_FEAT2 & VICX_FEAT2_PORTOFS)) {
+                return 0xff;
+            }
+            if (reg == 0x5d) {
+                return vicx.port[0].ofs;
+            }
+            if (reg == 0x5f) {
+                return vicx.port[1].ofs;
+            }
+            return port_mem_read((vicx.port[reg == 0x60].addr + vicx.port[reg == 0x60].ofs) & VICX_PORT_MASK);
+        case 0x61: case 0x62: case 0x63: case 0x64: case 0x65:
         case 0x66: case 0x67: case 0x68: case 0x69:
-            return (uint8_t)(vicx.math_r >> ((reg - 0x66) * 8));
+            if (!(VICX_CAP_FEAT2 & VICX_FEAT2_MATH)) {
+                return 0xff;
+            }
+            return math_read(reg);
         case 0x6a:
             return vicx.status2;
         default:
             return 0xff;                        /* reserved, and $D06F */
     }
 }
+
+static uint8_t math_read(uint16_t reg)
+{
+    switch (reg) {
+        case 0x61: return (uint8_t)vicx.math_a;
+        case 0x62: return (uint8_t)(vicx.math_a >> 8);
+        case 0x63: return (uint8_t)vicx.math_b;
+        case 0x64: return (uint8_t)(vicx.math_b >> 8);
+        case 0x65: return vicx.math_flags;      /* bit 7 busy (never here), bit 0 divide by zero */
+        default:
+            return (uint8_t)(vicx.math_r >> ((reg - 0x66) * 8));
+    }
+}
+
+static void ofs_write(uint16_t reg, uint8_t value);
+static void math_write(uint16_t reg, uint8_t value);
 
 static void reg_write(uint16_t reg, uint8_t value)
 {
@@ -1051,7 +1087,25 @@ static void reg_write(uint16_t reg, uint8_t value)
                 dma_start(value);
             }
             break;
-        /* v2 */
+        /* v2 and v3; a feature that is switched off ignores writes */
+        case 0x5d: case 0x5e: case 0x5f: case 0x60:
+            if (VICX_CAP_FEAT2 & VICX_FEAT2_PORTOFS) {
+                ofs_write(reg, value);
+            }
+            break;
+        case 0x61: case 0x62: case 0x63: case 0x64: case 0x65:
+            if (VICX_CAP_FEAT2 & VICX_FEAT2_MATH) {
+                math_write(reg, value);
+            }
+            break;
+        default:
+            break;                              /* read-only and reserved */
+    }
+}
+
+static void ofs_write(uint16_t reg, uint8_t value)
+{
+    switch (reg) {
         case 0x5d:
             vicx.port[0].ofs = value;
             break;
@@ -1061,18 +1115,22 @@ static void reg_write(uint16_t reg, uint8_t value)
         case 0x5f:
             vicx.port[1].ofs = value;
             break;
-        case 0x60:
+        default:
             port_mem_write((vicx.port[1].addr + vicx.port[1].ofs) & VICX_PORT_MASK, value);
             break;
+    }
+}
+
+static void math_write(uint16_t reg, uint8_t value)
+{
+    switch (reg) {
         case 0x61: vicx.math_a = (uint16_t)((vicx.math_a & 0xff00) | value); break;
         case 0x62: vicx.math_a = (uint16_t)((vicx.math_a & 0x00ff) | (value << 8)); break;
         case 0x63: vicx.math_b = (uint16_t)((vicx.math_b & 0xff00) | value); break;
         case 0x64: vicx.math_b = (uint16_t)((vicx.math_b & 0x00ff) | (value << 8)); break;
-        case 0x65:
+        default:
             math_start(value);
             break;
-        default:
-            break;                              /* read-only and reserved */
     }
 }
 
@@ -1471,7 +1529,9 @@ static void kw_reg_write(uint16_t reg, uint8_t value)
             if (value < 4) {
                 vicx.math_a = (uint16_t)((kw.ops[0] << 8) | kw.ops[1]);
                 vicx.math_b = (uint16_t)((kw.ops[2] << 8) | kw.ops[3]);
-                math_start(math_code[value]);
+                if (VICX_CAP_FEAT2 & VICX_FEAT2_MATH) {     /* the maths unit as far as it is there */
+                    math_start(math_code[value]);
+                }
             }
             break;
         case 0x34:
@@ -1652,7 +1712,7 @@ void vicx_d000_store(uint16_t addr, uint8_t value)
             vicii_irq_set_line();
             return;
         }
-    } else if (addr == KW_FLAGS_REG) {
+    } else if (addr == KW_FLAGS_REG && VICX_HAS_KAWARI) {
         kw_key_write(value);
     }
 
@@ -1728,9 +1788,13 @@ int vicx_dump(void)
             vicx.math_a, vicx.math_b, (unsigned int)vicx.math_r, vicx.math_flags);
     mon_out("VERSION: $%02X  CAP_FEAT2: $%02X  STATUS2: $%02X\n",
             (unsigned int)VICX_VERSION, (unsigned int)VICX_CAP_FEAT2, vicx.status2);
-    mon_out("Kawari: %s%s  MODE1 $%02X  MODE2 $%02X  FLAGS $%02X\n",
-            kw.unlocked ? "unlocked" : "locked", kw.active ? ", active" : "",
-            kw.mode1, kw.mode2, kw.flags);
+    if (VICX_HAS_KAWARI) {
+        mon_out("Kawari: %s%s  MODE1 $%02X  MODE2 $%02X  FLAGS $%02X\n",
+                kw.unlocked ? "unlocked" : "locked", kw.active ? ", active" : "",
+                kw.mode1, kw.mode2, kw.flags);
+    } else {
+        mon_out("Kawari: switched off\n");
+    }
     return 0;
 }
 
@@ -2616,6 +2680,11 @@ int vicx_is_unlocked(void)
     return vicx_enabled && vicx.unlocked;
 }
 
+unsigned int vicx_xscale(void)
+{
+    return (vicx_enabled && (vicx_feat2 & VICX_FEAT2_HIRES)) ? 2 : 1;
+}
+
 int vicx_owns_reg(unsigned int ofs)
 {
     if (!vicx_enabled) {
@@ -2642,7 +2711,51 @@ static int set_vicx_enabled(int value, void *param)
     }
     vicx_enabled = val;
     vicx_reset();
-    vicii_vicx_resize();    /* two canvas pixels per C64 pixel while on */
+    vicii_vicx_resize();    /* two canvas pixels per C64 pixel while on with hires layers */
+    return 0;
+}
+
+/* What a feature that is switched off leaves behind goes with it, so that
+   it reads and acts as it does in a build without it. */
+static void features_changed(int old_feat2)
+{
+    if (!(vicx_feat2 & VICX_FEAT2_NOBADL)) {
+        vicx.ctrl &= (uint8_t)~VICX_CTRL_NOBADL;
+    }
+    if (!(vicx_feat2 & VICX_FEAT2_PORTOFS)) {
+        vicx.port[0].ofs = vicx.port[1].ofs = 0;
+    }
+    if (!(vicx_feat2 & VICX_FEAT2_MATH)) {
+        vicx.math_a = vicx.math_b = 0;
+        vicx.math_r = 0;
+        vicx.math_flags = 0;
+    }
+    if (!VICX_HAS_KAWARI && (kw.unlocked || kw.active || kw.seq)) {
+        kw_reset();
+    }
+    if (vicx_enabled && ((old_feat2 ^ vicx_feat2) & VICX_FEAT2_HIRES)) {
+        vicii_vicx_resize();
+    }
+}
+
+static int set_vicx_feat2(int value, void *param)
+{
+    int old = vicx_feat2;
+
+    if (value < 0 || value > 0xff) {
+        return -1;
+    }
+    vicx_feat2 = value;
+    if (value != old) {
+        features_changed(old);
+    }
+    return 0;
+}
+
+static int set_vicx_kawari(int value, void *param)
+{
+    vicx_kawari = value ? 1 : 0;
+    features_changed(vicx_feat2);
     return 0;
 }
 
@@ -2665,6 +2778,10 @@ static const resource_string_t resources_string[] = {
 static const resource_int_t resources_int[] = {
     { "VICXEnable", 0, RES_EVENT_STRICT, (resource_value_t)0,
       &vicx_enabled, set_vicx_enabled, NULL },
+    { "VICXFeat2", VICX_FEAT2_V2, RES_EVENT_STRICT, (resource_value_t)VICX_FEAT2_V2,
+      &vicx_feat2, set_vicx_feat2, NULL },
+    { "VICXKawari", 0, RES_EVENT_STRICT, (resource_value_t)0,
+      &vicx_kawari, set_vicx_kawari, NULL },
     RESOURCE_INT_LIST_END
 };
 
@@ -2700,6 +2817,15 @@ static const cmdline_option_t cmdline_options[] =
     { "-vicxbasic", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
       NULL, NULL, "VICXBasicImage", NULL,
       "<Name>", "Install VIC-X BASIC from this image (vxbasic.bin) after every reset" },
+    { "-vicxfeat2", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
+      NULL, NULL, "VICXFeat2", NULL,
+      "<value>", "The VIC-X features CAP_FEAT2 reports, 0-255 (default 160: v2, the maths unit and no badlines; 255 adds the v3 features)" },
+    { "-vicxkawari", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
+      NULL, NULL, "VICXKawari", (resource_value_t)1,
+      NULL, "Enable VIC-X's Kawari front-end (v3; needs port offsets, -vicxfeat2 bit 6)" },
+    { "+vicxkawari", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
+      NULL, NULL, "VICXKawari", (resource_value_t)0,
+      NULL, "Disable VIC-X's Kawari front-end" },
     CMDLINE_LIST_END
 };
 
@@ -2712,7 +2838,7 @@ int vicx_cmdline_options_init(void)
 /* snapshot */
 
 #define SNAP_MAJOR 0
-#define SNAP_MINOR 5
+#define SNAP_MINOR 6
 static const char snap_module_name[] = "VICX";
 
 int vicx_snapshot_write_module(snapshot_t *s)
@@ -2787,6 +2913,11 @@ int vicx_snapshot_write_module(snapshot_t *s)
         || SMW_B(m, kw.blit_y) < 0
         || SMW_B(m, kw.blit_stride) < 0
         || SMW_B(m, (uint8_t)kw.pending) < 0) {
+        goto fail;
+    }
+    /* 0.6: the feature set */
+    if (SMW_B(m, (uint8_t)vicx_feat2) < 0
+        || SMW_B(m, (uint8_t)vicx_kawari) < 0) {
         goto fail;
     }
     return snapshot_module_close(m);
@@ -2918,6 +3049,22 @@ int vicx_snapshot_read_module(snapshot_t *s)
         kw.active = ac ? 1 : 0;
         kw.flags &= 0x6f;
         kw.pending = vicx.dma_busy ? pe : 0;
+    }
+    /* The feature set the snapshot was taken with.  From 0.3 to 0.5 (the v2
+       line before the switches) it was every feature and the Kawari
+       front-end.  A snapshot from before 0.3 is v1's and holds nothing of
+       these features: the set stays as it is. */
+    if (!snapshot_version_is_smaller(major, minor, 0, 3)) {
+        int old = vicx_feat2;
+        uint8_t f2 = 0xff, kwon = 1;
+        if (!snapshot_version_is_smaller(major, minor, 0, 6)) {
+            if (SMR_B(m, &f2) < 0 || SMR_B(m, &kwon) < 0) {
+                goto fail;
+            }
+        }
+        vicx_feat2 = f2;
+        vicx_kawari = kwon ? 1 : 0;
+        features_changed(old);
     }
     windows_changed();
     vicx.line_ctrl = vicx.ctrl;         /* the rest of this line as if latched */

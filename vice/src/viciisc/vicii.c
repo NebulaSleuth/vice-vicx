@@ -198,9 +198,9 @@ static void vicii_set_geometry(void)
 {
     unsigned int width, height, xs;
 
-    /* VIC-X: while it is enabled the canvas has two pixels per C64 pixel,
-       for hires layers (X1); everything else is drawn doubled */
-    xs = vicii.xscale = vicx_is_enabled() ? 2 : 1;
+    /* VIC-X: while it is enabled with hires layers (X1) switched on the
+       canvas has two pixels per C64 pixel; everything else is drawn doubled */
+    xs = vicii.xscale = vicx_xscale();
     vicii.wbuf_valid = 0;
     width = (vicii.screen_leftborderwidth + VICII_SCREEN_XPIX + vicii.screen_rightborderwidth) * xs;
     height = vicii.last_displayed_line - vicii.first_displayed_line + 1;

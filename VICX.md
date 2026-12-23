@@ -47,12 +47,37 @@ vector block, to `$0300`. The wedge lowers BASIC's top of memory to `$9800`
 itself, before the first typed line runs. Setting the option while running
 installs at once, if BASIC's vectors are still the stock ones.
 
-With VIC-X enabled, the Kawari front-end is there too (VIC-X's
-`notes/v2-plan.md` section 8): "VIC2" at `$D03F` unlocks VIC-II Kawari's
-registers at `$D02F-$D03F`, and its ports, maths, overlay, palette, modes,
-DMA and blitter run on the VIC-X engine. It is never unlocked together with
-VIC-X. Kawari's own tests, 80-column driver and demos run through
-`tests/run-kawari.py` in the VIC-X repository.
+### The feature set: v2.0 by default, v3 by switch
+
+The model is VIC-X v2.0 as it starts: VERSION `$02`, and of the CAP_FEAT2
+features the maths unit (X6) and the no-badlines bit (X8), so CAP_FEAT
+reads `$9F`, CAP_FEAT2 `$A0` and CAP_BLIT `$DF`, the same as the MiSTer and
+Commodore 64 Ultimate cores of v2.0. The v3 features are in the model too,
+experimental and switched off:
+
+- `-vicxfeat2 <value>` (resource `VICXFeat2`, 0-255, default 160 = `$A0`)
+  sets what CAP_FEAT2 reports and with it what the model has: bit 0 hires
+  layers (X1), 1 2-bit bitmaps (X2), 2 text layers (X3), 3 opaque colour 0
+  (X4), 4 the pixel blitter (X5, and CAP_BLIT bit 5 with it), 5 the maths
+  unit (X6), 6 port offsets (X7), 7 no badlines (X8). `-vicxfeat2 255`
+  switches everything on. A feature that is off behaves as in a build
+  without it: its registers read `$FF` and ignore writes, and its layer
+  mode and CTRL bits do nothing.
+- `-vicxkawari` (resource `VICXKawari`, default off; `+vicxkawari` turns it
+  off) adds the Kawari front-end, CAP_FEAT bit 6 (VIC-X's
+  `notes/v3-plan.md` section 8): "VIC2" at `$D03F` unlocks VIC-II Kawari's
+  registers at `$D02F-$D03F`, and its ports, maths, overlay, palette, modes,
+  DMA and blitter run on the VIC-X engine. It is never unlocked together
+  with VIC-X. It needs port offsets (feature bit 6) and stays off without
+  them. Kawari's own tests, 80-column driver and demos run through
+  `tests/run-kawari.py` in the VIC-X repository.
+
+With hires layers (bit 0) switched on the canvas has two pixels per C64
+pixel while VIC-X is enabled, so screenshots are twice as wide; without
+them it is the stock canvas. A snapshot keeps the feature set it was taken
+with and sets it when it is loaded. A snapshot of the v2 line from before
+the switches loads with every feature on, as that line then had them; one
+of v1 leaves the set as it is.
 
 ## The Ultimate's turbo and REU preload
 
