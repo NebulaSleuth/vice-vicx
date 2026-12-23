@@ -2702,6 +2702,7 @@ int vicx_owns_reg(unsigned int ofs)
 static int set_vicx_enabled(int value, void *param)
 {
     int val = value ? 1 : 0;
+    unsigned int was;
 
     if (val == vicx_enabled) {
         return 0;
@@ -2709,9 +2710,12 @@ static int set_vicx_enabled(int value, void *param)
     if (!val) {
         colour_off();
     }
+    was = vicx_xscale();
     vicx_enabled = val;
     vicx_reset();
-    vicii_vicx_resize();    /* two canvas pixels per C64 pixel while on with hires layers */
+    if (vicx_xscale() != was) {
+        vicii_vicx_resize();    /* two canvas pixels per C64 pixel while on with hires layers */
+    }
     return 0;
 }
 

@@ -56,10 +56,16 @@ static void on_vsync_set_border_mode(void *unused)
     vicii_change_timing(0, vicii_resources.border_mode);
 }
 
-/* VIC-X: enabling or disabling it changes the canvas width */
+/* VIC-X: vicx_xscale() changed, so the canvas width changes.  Before the
+   VIC-II is initialised (settings from vice.ini and the command line) there
+   is nothing to resize: it takes its geometry from vicx_xscale() when it
+   starts.  A resize queued from there ran at the first frame and, in the
+   GTK3 UI, now and then crashed the start. */
 void vicii_vicx_resize(void)
 {
-    vsync_on_vsync_do(on_vsync_set_border_mode, NULL);
+    if (vicii.initialized) {
+        vsync_on_vsync_do(on_vsync_set_border_mode, NULL);
+    }
 }
 
 /* VIC-X: with the canvas at two pixels per C64 pixel (xscale 2), double

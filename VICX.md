@@ -74,7 +74,13 @@ experimental and switched off:
 
 With hires layers (bit 0) switched on the canvas has two pixels per C64
 pixel while VIC-X is enabled, so screenshots are twice as wide; without
-them it is the stock canvas. A snapshot keeps the feature set it was taken
+them it is the stock canvas. The width is best chosen before x64sc starts (the
+command line or vice.ini): the GTK3 build crashes when the canvas changes
+width while it runs, which happens when `VICXFeat2`'s bit 0 or `VICXEnable`
+is changed from the monitor with hires layers on, or when a snapshot taken
+with hires layers is loaded into an x64sc started without them (start it
+with `-vicxfeat2 255` first). The headless build has no such limit. A
+snapshot keeps the feature set it was taken
 with and sets it when it is loaded. A snapshot of the v2 line from before
 the switches loads with every feature on, as that line then had them; one
 of v1 leaves the set as it is.
