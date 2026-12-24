@@ -24,7 +24,8 @@
  *   - step 2: layer 0 as an 8-bit 320x200 bitmap from VRAM (CTRL bit 0),
  *     behind the VIC-II, showing through VIC-II pixels drawn in the $D021
  *     background colour when CTRL bit 4 is set; layer setup and CTRL are
- *     latched at the start of each raster line
+ *     latched at the start of each raster line (v2.1: with CTRL bit 6 the
+ *     layer setup is a copy made at the start of the frame instead)
  *
  * Colour path: VICE's VIC-II writes one 8-bit colour index per pixel into a
  * line buffer.  Layer pixels are written into that buffer as their VIC-X
@@ -179,8 +180,8 @@ static vicx_t vicx;
 
 static int vicx_enabled = 0;    /* resource "VICXEnable" */
 
-/* The feature set, chosen at run time.  The default is VIC-X v2.0: the
-   maths unit (X6) and the no-badlines bit (X8).  The v3 features are here
+/* The feature set, chosen at run time.  The default is VIC-X v2.1: the
+   maths unit (X6), the no-badlines bit (X8) and the frame latch.  The v3 features are here
    too and switched off: a feature that is off behaves as in a build without
    it (its registers read $FF and ignore writes, its mode and CTRL bits do
    nothing, hdl/vicx.vhd's HAS_* generics).  The Kawari front-end needs port
@@ -1845,6 +1846,7 @@ void vicx_reset(void)
     vicx.line_ctrl = 0;
     vicx_nobadlines = 0;
     memset(vicx.line_layer, 0, sizeof(vicx.line_layer));
+    memset(vicx.frame_layer, 0, sizeof(vicx.frame_layer));
     vicx.line_order = 0;
     vicx.line_left = vicx.line_right = 0;
     vicx.frame_top = vicx.frame_bottom = 0;
@@ -2097,7 +2099,9 @@ void vicx_start_of_line(void)
         vicx.log_count = 0;
         vicx.log_overflow_x = -1;
     }
-    if (vicx.line_ctrl & VICX_CTRL_FLATCH) {
+    /* the frame's first line takes the live setup, as the hardware does:
+       here the copy for the new frame is not made yet (cycle 2) */
+    if ((vicx.line_ctrl & VICX_CTRL_FLATCH) && !vicii.start_of_frame) {
         memcpy(vicx.line_layer, vicx.frame_layer, sizeof(vicx.line_layer));
     } else {
         memcpy(vicx.line_layer[0], &vicx.regspace[VICX_LAYER0_OFFSET], VICX_LAYER_SETUP_SIZE);
@@ -3102,22 +3106,19 @@ int vicx_snapshot_read_module(snapshot_t *s)
        line before the switches) it was every feature and the Kawari
        front-end.  A snapshot from before 0.3 is v1's and holds nothing of
        these features: the set stays as it is. */
-    if (!snapshot_version_is_smaller(major, minor, 0, 3)) {
+    /* 0.7: v2.1's frame latch.  An older snapshot is from a build without
+       it (v2.0 or v1), so it is off, as it was there.  Every switch is
+       read before features_changed() clears what a switched-off feature
+       leaves, so the CTRL bits the snapshot holds stay. */
+    {
         int old = vicx_feat2;
-        uint8_t f2 = 0xff, kwon = 1;
+        int sets = !snapshot_version_is_smaller(major, minor, 0, 3);
+        uint8_t f2 = 0xff, kwon = 1, fl = 0;
         if (!snapshot_version_is_smaller(major, minor, 0, 6)) {
             if (SMR_B(m, &f2) < 0 || SMR_B(m, &kwon) < 0) {
                 goto fail;
             }
         }
-        vicx_feat2 = f2;
-        vicx_kawari = kwon ? 1 : 0;
-        features_changed(old);
-    }
-    /* 0.7: v2.1's frame latch.  An older snapshot is from a build without
-       it (v2.0 or v1), so it is off, as it was there. */
-    {
-        uint8_t fl = 0;
         if (!snapshot_version_is_smaller(major, minor, 0, 7)) {
             if (SMR_B(m, &fl) < 0
                 || SMR_BA(m, &vicx.frame_layer[0][0], sizeof(vicx.frame_layer)) < 0) {
@@ -3126,8 +3127,12 @@ int vicx_snapshot_read_module(snapshot_t *s)
         } else {
             frame_latch();
         }
+        if (sets) {
+            vicx_feat2 = f2;
+            vicx_kawari = kwon ? 1 : 0;
+        }
         vicx_flatch = fl ? 1 : 0;
-        features_changed(vicx_feat2);
+        features_changed(old);
     }
     windows_changed();
     vicx.line_ctrl = vicx.ctrl;         /* the rest of this line as if latched */
