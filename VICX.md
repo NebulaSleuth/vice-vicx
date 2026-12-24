@@ -47,13 +47,21 @@ vector block, to `$0300`. The wedge lowers BASIC's top of memory to `$9800`
 itself, before the first typed line runs. Setting the option while running
 installs at once, if BASIC's vectors are still the stock ones.
 
-### The feature set: v2.0 by default, v3 by switch
+### The feature set: v2.1 by default, v3 by switch
 
-The model is VIC-X v2.0 as it starts: VERSION `$02`, and of the CAP_FEAT2
-features the maths unit (X6) and the no-badlines bit (X8), so CAP_FEAT
-reads `$9F`, CAP_FEAT2 `$A0` and CAP_BLIT `$DF`, the same as the MiSTer and
-Commodore 64 Ultimate cores of v2.0. The v3 features are in the model too,
-experimental and switched off:
+The model is VIC-X v2.1 as it starts: VERSION `$02`, of the CAP_FEAT2
+features the maths unit (X6) and the no-badlines bit (X8), and the frame
+latch (CAP_FEAT bit 5, CTRL bit 6), so CAP_FEAT reads `$BF`, CAP_FEAT2
+`$A0` and CAP_BLIT `$DF`, the same as the MiSTer and Commodore 64 Ultimate
+cores of v2.1. The v3 features are in the model too, experimental and
+switched off:
+
+- `+vicxframelatch` (resource `VICXFrameLatch`, default on;
+  `-vicxframelatch` turns it on) takes the frame latch away, for VIC-X
+  v2.0 as on its cores: CAP_FEAT reads `$9F` and CTRL bit 6 reads 0 and
+  does nothing. With the bit set the layers use a copy of both layer
+  setups made at the start of the frame and when the bit is set
+  (VIC-X's `notes/v2.md`, "v2.1: the frame latch").
 
 - `-vicxfeat2 <value>` (resource `VICXFeat2`, 0-255, default 160 = `$A0`)
   sets what CAP_FEAT2 reports and with it what the model has: bit 0 hires
@@ -83,7 +91,9 @@ with `-vicxfeat2 255` first). The headless build has no such limit. A
 snapshot keeps the feature set it was taken
 with and sets it when it is loaded. A snapshot of the v2 line from before
 the switches loads with every feature on, as that line then had them; one
-of v1 leaves the set as it is.
+of v1 leaves the set as it is. A snapshot from before v2.1 (module 0.7),
+v1's included, loads with the frame latch off, as its build had it; the
+setting then stays off until changed.
 
 ## The Ultimate's turbo and REU preload
 
