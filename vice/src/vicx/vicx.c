@@ -116,6 +116,9 @@ typedef struct vicx_s {
     uint8_t line_ctrl;
     uint8_t line_layer[2][VICX_LAYER_SETUP_SIZE];
     uint8_t line_order;
+    /* v2.1: the layer setup as it was at the start of the frame, or when
+       CTRL bit 6 was set; the lines use it while the bit is set */
+    uint8_t frame_layer[2][VICX_LAYER_SETUP_SIZE];
     unsigned int line_left, line_right;     /* wide window, latched per line */
     unsigned int frame_top, frame_bottom;   /* wide window, latched per frame */
 
@@ -184,9 +187,11 @@ static int vicx_enabled = 0;    /* resource "VICXEnable" */
    offsets (X7), as the HDL does. */
 static int vicx_feat2 = VICX_FEAT2_V2;  /* resource "VICXFeat2": what CAP_FEAT2 reads */
 static int vicx_kawari = 0;             /* resource "VICXKawari": the Kawari front-end asked for */
+static int vicx_flatch = 1;             /* resource "VICXFrameLatch": v2.1's CTRL bit 6 (0: as v2.0) */
 #define VICX_CAP_FEAT2  ((unsigned int)vicx_feat2)
 #define VICX_HAS_KAWARI (vicx_kawari && (vicx_feat2 & VICX_FEAT2_PORTOFS))
-#define VICX_CAP_FEAT   (VICX_CAP_FEAT_V1 | VICX_CAP_FEAT_FEAT2 | (VICX_HAS_KAWARI ? VICX_CAP_FEAT_KAWARI : 0))
+#define VICX_CAP_FEAT   (VICX_CAP_FEAT_V1 | VICX_CAP_FEAT_FEAT2 | (VICX_HAS_KAWARI ? VICX_CAP_FEAT_KAWARI : 0) \
+                         | (vicx_flatch ? VICX_CAP_FEAT_FLATCH : 0))
 #define VICX_CAP_BLIT   (VICX_CAP_BLIT_FIXED | ((vicx_feat2 & VICX_FEAT2_PIXBLIT) ? VICX_CAP_BLIT_PIXEL : 0))
 int vicx_nobadlines = 0;        /* v2 (X8), latched per line */
 static log_t vicx_log = LOG_DEFAULT;
@@ -1043,11 +1048,22 @@ static uint8_t math_read(uint16_t reg)
 static void ofs_write(uint16_t reg, uint8_t value);
 static void math_write(uint16_t reg, uint8_t value);
 
+/* v2.1: take both layers' setup for the frame */
+static void frame_latch(void)
+{
+    memcpy(vicx.frame_layer[0], &vicx.regspace[VICX_LAYER0_OFFSET], VICX_LAYER_SETUP_SIZE);
+    memcpy(vicx.frame_layer[1], &vicx.regspace[VICX_LAYER1_OFFSET], VICX_LAYER_SETUP_SIZE);
+}
+
 static void reg_write(uint16_t reg, uint8_t value)
 {
     switch (reg) {
         case 0x48:
-            vicx.ctrl = value & ((VICX_CAP_FEAT2 & VICX_FEAT2_NOBADL) ? 0x3f : 0x1f);
+            if ((value & ~vicx.ctrl & VICX_CTRL_FLATCH) && vicx_flatch) {
+                frame_latch();          /* set now: the setup as it is now */
+            }
+            vicx.ctrl = value & (0x1f | ((VICX_CAP_FEAT2 & VICX_FEAT2_NOBADL) ? VICX_CTRL_NOBADL : 0)
+                                 | (vicx_flatch ? VICX_CTRL_FLATCH : 0));
             break;
         case 0x49:
             vicx.irq_en = value & (0x07 | ((VICX_CAP_BLIT & VICX_CAP_BLIT_FAULT) ? VICX_IRQ_FAULT : 0));
@@ -1892,6 +1908,7 @@ void vicx_start_of_frame(void)
     }
     vicx.frame++;
 
+    frame_latch();
     memcpy(vicx.spr_table, &vicx.regspace[VICX_SPRITES_OFFSET], sizeof(vicx.spr_table));
     if (VICX_CAP_FEAT2 & VICX_FEAT2_TEXT) {
         if (kw.active && (kw.mode1 & 0x10)) {
@@ -2080,8 +2097,12 @@ void vicx_start_of_line(void)
         vicx.log_count = 0;
         vicx.log_overflow_x = -1;
     }
-    memcpy(vicx.line_layer[0], &vicx.regspace[VICX_LAYER0_OFFSET], VICX_LAYER_SETUP_SIZE);
-    memcpy(vicx.line_layer[1], &vicx.regspace[VICX_LAYER1_OFFSET], VICX_LAYER_SETUP_SIZE);
+    if (vicx.line_ctrl & VICX_CTRL_FLATCH) {
+        memcpy(vicx.line_layer, vicx.frame_layer, sizeof(vicx.line_layer));
+    } else {
+        memcpy(vicx.line_layer[0], &vicx.regspace[VICX_LAYER0_OFFSET], VICX_LAYER_SETUP_SIZE);
+        memcpy(vicx.line_layer[1], &vicx.regspace[VICX_LAYER1_OFFSET], VICX_LAYER_SETUP_SIZE);
+    }
     vicx.line_order = vicx.regspace[VICX_ORDER_OFFSET];
     vicx.line_left = clamp_edge(vicx.regspace[VICX_WIDE_OFFSET + 0], vicii.screen_leftborderwidth);
     vicx.line_right = clamp_edge(vicx.regspace[VICX_WIDE_OFFSET + 1], vicii.screen_rightborderwidth);
@@ -2726,6 +2747,9 @@ static void features_changed(int old_feat2)
     if (!(vicx_feat2 & VICX_FEAT2_NOBADL)) {
         vicx.ctrl &= (uint8_t)~VICX_CTRL_NOBADL;
     }
+    if (!vicx_flatch) {
+        vicx.ctrl &= (uint8_t)~VICX_CTRL_FLATCH;
+    }
     if (!(vicx_feat2 & VICX_FEAT2_PORTOFS)) {
         vicx.port[0].ofs = vicx.port[1].ofs = 0;
     }
@@ -2753,6 +2777,13 @@ static int set_vicx_feat2(int value, void *param)
     if (value != old) {
         features_changed(old);
     }
+    return 0;
+}
+
+static int set_vicx_flatch(int value, void *param)
+{
+    vicx_flatch = value ? 1 : 0;
+    features_changed(vicx_feat2);
     return 0;
 }
 
@@ -2786,6 +2817,8 @@ static const resource_int_t resources_int[] = {
       &vicx_feat2, set_vicx_feat2, NULL },
     { "VICXKawari", 0, RES_EVENT_STRICT, (resource_value_t)0,
       &vicx_kawari, set_vicx_kawari, NULL },
+    { "VICXFrameLatch", 1, RES_EVENT_STRICT, (resource_value_t)1,
+      &vicx_flatch, set_vicx_flatch, NULL },
     RESOURCE_INT_LIST_END
 };
 
@@ -2830,6 +2863,12 @@ static const cmdline_option_t cmdline_options[] =
     { "+vicxkawari", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
       NULL, NULL, "VICXKawari", (resource_value_t)0,
       NULL, "Disable VIC-X's Kawari front-end" },
+    { "-vicxframelatch", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
+      NULL, NULL, "VICXFrameLatch", (resource_value_t)1,
+      NULL, "Enable VIC-X v2.1's frame latch (CTRL bit 6: the layer setup latched per frame)" },
+    { "+vicxframelatch", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
+      NULL, NULL, "VICXFrameLatch", (resource_value_t)0,
+      NULL, "Disable the frame latch, as in VIC-X v2.0" },
     CMDLINE_LIST_END
 };
 
@@ -2842,7 +2881,7 @@ int vicx_cmdline_options_init(void)
 /* snapshot */
 
 #define SNAP_MAJOR 0
-#define SNAP_MINOR 6
+#define SNAP_MINOR 7
 static const char snap_module_name[] = "VICX";
 
 int vicx_snapshot_write_module(snapshot_t *s)
@@ -2922,6 +2961,11 @@ int vicx_snapshot_write_module(snapshot_t *s)
     /* 0.6: the feature set */
     if (SMW_B(m, (uint8_t)vicx_feat2) < 0
         || SMW_B(m, (uint8_t)vicx_kawari) < 0) {
+        goto fail;
+    }
+    /* 0.7: v2.1's frame latch */
+    if (SMW_B(m, (uint8_t)vicx_flatch) < 0
+        || SMW_BA(m, &vicx.frame_layer[0][0], sizeof(vicx.frame_layer)) < 0) {
         goto fail;
     }
     return snapshot_module_close(m);
@@ -3069,6 +3113,21 @@ int vicx_snapshot_read_module(snapshot_t *s)
         vicx_feat2 = f2;
         vicx_kawari = kwon ? 1 : 0;
         features_changed(old);
+    }
+    /* 0.7: v2.1's frame latch.  An older snapshot is from a build without
+       it (v2.0 or v1), so it is off, as it was there. */
+    {
+        uint8_t fl = 0;
+        if (!snapshot_version_is_smaller(major, minor, 0, 7)) {
+            if (SMR_B(m, &fl) < 0
+                || SMR_BA(m, &vicx.frame_layer[0][0], sizeof(vicx.frame_layer)) < 0) {
+                goto fail;
+            }
+        } else {
+            frame_latch();
+        }
+        vicx_flatch = fl ? 1 : 0;
+        features_changed(vicx_feat2);
     }
     windows_changed();
     vicx.line_ctrl = vicx.ctrl;         /* the rest of this line as if latched */

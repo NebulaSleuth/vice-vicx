@@ -44,6 +44,7 @@ struct snapshot_s;
 #define VICX_CAP_FEAT_V1    0x1f    /* tiles, bitmaps, sprites, blitter, windows */
 #define VICX_CAP_FEAT_FEAT2 0x80    /* CAP_FEAT2 is valid */
 #define VICX_CAP_FEAT_KAWARI 0x40   /* the Kawari front-end (v3) */
+#define VICX_CAP_FEAT_FLATCH 0x20   /* v2.1: CTRL bit 6, the layer setup latched per frame */
 #define VICX_FEAT2_HIRES    0x01    /* X1 hires layers */
 #define VICX_FEAT2_BITMAP2  0x02    /* X2 2-bit bitmap */
 #define VICX_FEAT2_TEXT     0x04    /* X3 text layer */
@@ -169,6 +170,7 @@ struct snapshot_s;
 #define VICX_CTRL_PALMAP    0x08
 #define VICX_CTRL_BGTRANS   0x10
 #define VICX_CTRL_NOBADL    0x20    /* v2 (X8): hide the VIC-II graphics, no badlines */
+#define VICX_CTRL_FLATCH    0x40    /* v2.1: the layer setup latched per frame, not per line */
 
 int vicx_resources_init(void);
 void vicx_resources_shutdown(void);
